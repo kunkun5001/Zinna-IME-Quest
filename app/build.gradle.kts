@@ -26,8 +26,8 @@ android {
         applicationId = "io.github.soichi11208.zinna"
         minSdk = 24
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.1.2"
+        versionCode = 13
+        versionName = "0.1.3"
     }
 
     signingConfigs {

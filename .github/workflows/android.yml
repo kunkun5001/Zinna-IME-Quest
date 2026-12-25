@@ -1,0 +1,102 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0"
+
+      # The debug keystore is cached so successive CI builds keep the same
+      # signature and can be installed over the previous build on device.
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Restore bootstrapped bazel
+        id: bazel-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/bazel-dist/output/bazel
+            third_party/bazel-*-dist.zip
+          key: bazel-${{ hashFiles('scripts/bootstrap_bazel.sh') }}
+
+      - name: Bootstrap bazel
+        if: steps.bazel-cache.outputs.cache-hit != 'true'
+        run: ./scripts/bootstrap_bazel.sh
+
+      # libmozc.so + mozc.data only change when the mozc pin, the patch stack
+      # or the dictionary inputs change, so cache the staged artifacts and
+      # skip the native build entirely on a hit.
+      - name: Restore mozc artifacts
+        id: mozc-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            mozc/src/main/jniLibs
+            mozc/src/main/assets/mozc.data
+            mozc/src/main/proto/protocol
+          key: mozc-${{ hashFiles('scripts/build_mozc.sh', 'scripts/fetch_dictionaries.sh', 'scripts/gen_system_dictionary.py', 'patches/**') }}
+
+      - name: Fetch dictionaries
+        if: steps.mozc-cache.outputs.cache-hit != 'true'
+        run: ./scripts/fetch_dictionaries.sh
+
+      - name: Build mozc
+        if: steps.mozc-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
+            export ANDROID_NDK_HOME="$NDK_DIR"
+            echo "Using NDK: $ANDROID_NDK_HOME"
+          fi
+          ./scripts/build_mozc.sh
+
+      - name: Generate layouts
+        run: |
+          python3 scripts/gen_flick_layout.py
+          python3 scripts/gen_qwerty_layout.py
+
+      - name: Assemble debug APK
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: zinna-ime-quest-debug
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error

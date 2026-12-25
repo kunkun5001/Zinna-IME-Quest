@@ -31,6 +31,7 @@ import io.github.soichi11208.zinna.keyboard.KeySpec
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
+import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
@@ -222,7 +223,7 @@ class ZinnaImeService : InputMethodService() {
         stripContent = StripContent.IDLE_ACTIONS
         keyboardView = keyboard
         builtFromRevision = settings.revision
-        loaded?.let { session.applyInputStyle(it.inputStyle) }
+        loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
         return root
     }
 
@@ -409,6 +410,15 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
+     * The mozc table for a layout's declared style under the current settings.
+     *
+     * Every read of a layout's [InputStyle] goes through here so the initial load, plane
+     * switches and the guide/space decisions can never disagree about which table is live.
+     */
+    private fun effectiveInputStyle(style: InputStyle): InputStyle =
+        style.withToggleInput(settings.toggleInput)
+
+    /**
      * Stops mozc's toggling when the same table key arrives twice in a row.
      *
      * A 12-key plane sends mozc a table key, and the same one twice advances that key's cycle
@@ -420,10 +430,15 @@ class ZinnaImeService : InputMethodService() {
      * press begins a new one. Sent only on a repeat, so an ordinary keystroke still costs one round
      * trip.
      *
+     * With toggle input on, the cycle is the point — あ→い→う is how the user types — so this
+     * does nothing and mozc's toggling runs. The cursor keys still settle a pending character
+     * (see [handleCursorMove]), which is the 区切り for typing あああ on one key.
+     *
      * The dakuten key is deliberately not routed through here. Its cycle は→ば→ぱ *is* mozc's
      * toggling, and ending it between presses drops the character back to は.
      */
     private fun endTogglingIfRepeat(tableKey: String) {
+        if (settings.toggleInput) return
         if (lastTableKey == tableKey) session.stopKeyToggling()
     }
 
@@ -447,7 +462,7 @@ class ZinnaImeService : InputMethodService() {
     private fun handleSpace() {
         val state = session.sendSpecialKey(KeyEvent.SpecialKey.SPACE)
         if (state == null || !state.consumed) {
-            val fullWidth = layout?.inputStyle?.fullWidthSpace ?: false
+            val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }?.fullWidthSpace ?: false
             currentInputConnection?.commitText(if (fullWidth) FULL_WIDTH_SPACE else " ", 1)
         }
         render(state)
@@ -576,7 +591,7 @@ class ZinnaImeService : InputMethodService() {
         // Set alongside the layout, not once at view creation: the guide depends on which plane is
         // showing, and switching planes never rebuilds the view.
         keyboardView?.guideStyle = guideStyleFor(next)
-        session.applyInputStyle(next.inputStyle)
+        session.applyInputStyle(effectiveInputStyle(next.inputStyle))
     }
 
     /**
@@ -588,7 +603,7 @@ class ZinnaImeService : InputMethodService() {
      */
     private fun guideStyleFor(layout: KeyboardLayout?): FlickGuideStyle =
         if (settings.showAllDirectionsOnSymbolPlane &&
-            layout?.inputStyle == InputStyle.TOGGLE_FLICK_NUMBER
+            layout?.inputStyle?.let { effectiveInputStyle(it) } == InputStyle.TOGGLE_FLICK_NUMBER
         ) {
             FlickGuideStyle.DIRECTIONS
         } else {

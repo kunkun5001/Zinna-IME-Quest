@@ -337,6 +337,7 @@ private fun KeyboardCard() {
     var style by remember { mutableStateOf(settings.keyboardStyle) }
     var guide by remember { mutableStateOf(settings.flickGuideStyle) }
     var symbolAllDirections by remember { mutableStateOf(settings.showAllDirectionsOnSymbolPlane) }
+    var toggleInput by remember { mutableStateOf(settings.toggleInput) }
     var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -365,6 +366,28 @@ private fun KeyboardCard() {
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(label) }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("トグル入力", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "同じキーを続けて押すと「あ→い→う→え→お」のように文字が切り替わる" +
+                            "携帯入力です。フリックもそのまま使えます。" +
+                            "同じ文字を続けたいときはカーソルキーで区切ってください",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(
+                    checked = toggleInput,
+                    onCheckedChange = {
+                        toggleInput = it
+                        settings.toggleInput = it
+                    },
+                )
             }
 
             HorizontalDivider()

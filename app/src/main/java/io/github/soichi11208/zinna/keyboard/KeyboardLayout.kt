@@ -206,6 +206,25 @@ enum class InputStyle(
     GODAN_HIRAGANA(30, HIRAGANA, fullWidthSpace = true),
 }
 
+/**
+ * The style to actually feed mozc when toggle (携帯/サイクル) input is on or off.
+ *
+ * Resolved in the service rather than rewritten into the layout JSON, so turning the setting
+ * off returns every plane to exactly the table its layout declares. The shipped ascii and
+ * symbol planes already declare their toggle tables; the kana plane declares the flick table,
+ * so it is the one that visibly changes. QWERTY styles have no toggle counterpart and pass
+ * through untouched either way.
+ */
+fun InputStyle.withToggleInput(enabled: Boolean): InputStyle {
+    if (!enabled) return this
+    return when (this) {
+        InputStyle.FLICK_HIRAGANA -> InputStyle.TOGGLE_FLICK_HIRAGANA
+        InputStyle.FLICK_HALFWIDTH_ASCII -> InputStyle.TOGGLE_FLICK_HALFWIDTH_ASCII
+        InputStyle.FLICK_NUMBER -> InputStyle.TOGGLE_FLICK_NUMBER
+        else -> this
+    }
+}
+
 // mozc.commands.CompositionMode. The romanji table decides what a keystroke transliterates to, but
 // the composition mode decides whether mozc then tries to convert it — leaving a latin plane in
 // HIRAGANA mode gets you kanji candidates for "abc".

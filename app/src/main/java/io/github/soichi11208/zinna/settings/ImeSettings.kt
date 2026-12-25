@@ -108,6 +108,22 @@ class ImeSettings(context: Context) {
         }
 
     /**
+     * Toggle (携帯/サイクル) input: pressing the same 12-key repeatedly cycles its characters
+     * (あ→い→う→え→お) instead of repeating the first one.
+     *
+     * On by default in this fork — it is built for a Quest panel, where flicking with a
+     * controller ray is the hard way to reach い. Flick directions keep working alongside it.
+     * Turning it off restores the upstream flick-only behaviour exactly: the kana plane goes
+     * back to mozc's flick table and a repeated key repeats its character.
+     */
+    var toggleInput: Boolean
+        get() = prefs.getBoolean(KEY_TOGGLE_INPUT, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TOGGLE_INPUT, value).apply()
+            bumpRevision()
+        }
+
+    /**
      * The keyboard background image, or null for a plain colour.
      *
      * A copy under our own files directory, not the content URI the user picked: the IME runs in a
@@ -158,6 +174,7 @@ class ImeSettings(context: Context) {
         private const val KEY_KEYBOARD_STYLE = "keyboard_style"
         private const val KEY_FLICK_GUIDE = "flick_guide_style"
         private const val KEY_SYMBOL_ALL_DIRECTIONS = "symbol_all_directions"
+        private const val KEY_TOGGLE_INPUT = "toggle_input"
         const val DEFAULT_BACKGROUND_OPACITY = 0.45f
         const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
         const val MIN_KEY_HEIGHT_SCALE = 0.7f

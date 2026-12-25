@@ -270,10 +270,19 @@ def write_geometry(layout: dict) -> None:
 
 
 def main() -> int:
-    for table_path in (KANA_TABLE, ASCII_TABLE, SYMBOL_TABLE):
-        if not table_path.is_file():
+    missing = [p for p in (KANA_TABLE, ASCII_TABLE, SYMBOL_TABLE) if not p.is_file()]
+    if missing:
+        # CI restores the staged mozc artifacts from cache and skips the native build, so
+        # third_party/mozc is never cloned there. The generated layouts are committed, so
+        # there is nothing to regenerate in that state — only fail when the outputs are
+        # missing too, which is the case that actually needs the tables.
+        outputs = [OUT_DIR / f"{layout_id}.json" for layout_id in (KANA_ID, ASCII_ID, SYMBOL_ID)]
+        if all(p.is_file() for p in outputs) and GEOMETRY_OUT.is_file():
+            print("mozc tables not present; keeping committed layouts")
+            return 0
+        for table_path in missing:
             print(f"error: {table_path} not found; clone mozc first", file=sys.stderr)
-            return 1
+        return 1
 
     layouts = [
         build_kana(load_table(KANA_TABLE)),

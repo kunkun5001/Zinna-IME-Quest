@@ -602,6 +602,14 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun handleCursorMove(delta: Int) {
+        // With toggle input on, ▶ during a composition is the 区切り key: it settles the
+        // pending toggle character and nothing else. Sending RIGHT on to mozc as well would
+        // move the segment focus, wrapping from the last segment back to the first — the
+        // composition appears to jump to its beginning instead of settling.
+        if (settings.toggleInput && delta > 0 && isComposing) {
+            session.stopKeyToggling()?.let { render(it) }
+            return
+        }
         session.stopKeyToggling()
         val special = if (delta < 0) KeyEvent.SpecialKey.LEFT else KeyEvent.SpecialKey.RIGHT
         val state = session.sendSpecialKey(special)

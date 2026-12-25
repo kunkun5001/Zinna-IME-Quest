@@ -338,6 +338,9 @@ private fun KeyboardCard() {
     var guide by remember { mutableStateOf(settings.flickGuideStyle) }
     var symbolAllDirections by remember { mutableStateOf(settings.showAllDirectionsOnSymbolPlane) }
     var toggleInput by remember { mutableStateOf(settings.toggleInput) }
+    var toggleConfirmDelayMs by remember {
+        mutableStateOf(settings.toggleConfirmDelayMs.toFloat())
+    }
     var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -389,6 +392,29 @@ private fun KeyboardCard() {
                     },
                 )
             }
+
+            Text(
+                "トグル自動確定  " +
+                    if (toggleConfirmDelayMs <= 0f) "しない"
+                    else "%.1f秒".format(toggleConfirmDelayMs / 1000f),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "最後のキー入力からこの時間が経つと文字が確定し、次に同じキーを押すと" +
+                    "新しい文字になります。0秒にすると自動では確定しません",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = toggleConfirmDelayMs,
+                onValueChange = { toggleConfirmDelayMs = it },
+                onValueChangeFinished = {
+                    settings.toggleConfirmDelayMs = toggleConfirmDelayMs.toInt()
+                },
+                valueRange = ImeSettings.MIN_TOGGLE_CONFIRM_DELAY_MS.toFloat()..
+                    ImeSettings.MAX_TOGGLE_CONFIRM_DELAY_MS.toFloat(),
+                steps = 19,
+                enabled = toggleInput,
+            )
 
             HorizontalDivider()
 

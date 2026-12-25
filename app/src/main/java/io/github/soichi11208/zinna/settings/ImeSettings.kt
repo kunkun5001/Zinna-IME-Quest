@@ -124,6 +124,26 @@ class ImeSettings(context: Context) {
         }
 
     /**
+     * How long after the last toggle keystroke the pending character settles on its own.
+     *
+     * A feature phone ends the cycle by timeout: press あ five times for お, wait a beat, and
+     * the next あ starts a new character instead of wrapping back to あ. Without this the cycle
+     * only ends on another key, so pausing mid-word and resuming on the same key rewrites the
+     * character you just chose. Zero disables the timer, leaving the cursor key as the only
+     * 区切り. Only read while [toggleInput] is on.
+     */
+    var toggleConfirmDelayMs: Int
+        get() = coerceToggleConfirmDelayMs(
+            prefs.getInt(KEY_TOGGLE_CONFIRM_DELAY_MS, DEFAULT_TOGGLE_CONFIRM_DELAY_MS)
+        )
+        set(value) {
+            prefs.edit()
+                .putInt(KEY_TOGGLE_CONFIRM_DELAY_MS, coerceToggleConfirmDelayMs(value))
+                .apply()
+            bumpRevision()
+        }
+
+    /**
      * The keyboard background image, or null for a plain colour.
      *
      * A copy under our own files directory, not the content URI the user picked: the IME runs in a
@@ -175,6 +195,17 @@ class ImeSettings(context: Context) {
         private const val KEY_FLICK_GUIDE = "flick_guide_style"
         private const val KEY_SYMBOL_ALL_DIRECTIONS = "symbol_all_directions"
         private const val KEY_TOGGLE_INPUT = "toggle_input"
+        private const val KEY_TOGGLE_CONFIRM_DELAY_MS = "toggle_confirm_delay_ms"
+
+        /** Zero means the toggle cycle never settles by itself. See [toggleConfirmDelayMs]. */
+        const val MIN_TOGGLE_CONFIRM_DELAY_MS = 0
+        const val MAX_TOGGLE_CONFIRM_DELAY_MS = 2000
+        const val DEFAULT_TOGGLE_CONFIRM_DELAY_MS = 1000
+
+        /** Clamps a stored or slider-supplied delay into the supported range. */
+        fun coerceToggleConfirmDelayMs(value: Int): Int =
+            value.coerceIn(MIN_TOGGLE_CONFIRM_DELAY_MS, MAX_TOGGLE_CONFIRM_DELAY_MS)
+
         const val DEFAULT_BACKGROUND_OPACITY = 0.45f
         const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
         const val MIN_KEY_HEIGHT_SCALE = 0.7f

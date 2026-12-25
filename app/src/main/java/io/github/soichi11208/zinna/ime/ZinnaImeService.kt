@@ -93,6 +93,35 @@ class ZinnaImeService : InputMethodService() {
     private var lastTableKey: String? = null
 
     /**
+     * Settles a pending toggle character after [ImeSettings.toggleConfirmDelayMs] of quiet.
+     *
+     * The feature-phone behaviour: お chosen by five presses of あ stays お when the next あ
+     * comes after a pause, instead of wrapping the cycle back to あ. Restarted by every
+     * character keystroke, cancelled by anything else. See [restartToggleConfirmTimer].
+     */
+    private val toggleConfirmHandler = Handler(Looper.getMainLooper())
+    private val toggleConfirmRunnable = Runnable {
+        lastTableKey = null
+        if (settings.toggleInput && isComposing) {
+            // A null state here must not go through render(): that path treats it as a lost
+            // session and finishes the composition, which a mere timer expiry never warrants.
+            session.stopKeyToggling()?.let { render(it) }
+        }
+    }
+
+    private fun restartToggleConfirmTimer() {
+        toggleConfirmHandler.removeCallbacks(toggleConfirmRunnable)
+        val delayMs = settings.toggleConfirmDelayMs
+        if (settings.toggleInput && delayMs > 0) {
+            toggleConfirmHandler.postDelayed(toggleConfirmRunnable, delayMs.toLong())
+        }
+    }
+
+    private fun cancelToggleConfirmTimer() {
+        toggleConfirmHandler.removeCallbacks(toggleConfirmRunnable)
+    }
+
+    /**
      * Whether [MozcSession.clientContext] still describes where the cursor actually is.
      *
      * Reading the text around the cursor is a round trip to the edited app, so it is not something
@@ -248,6 +277,7 @@ class ZinnaImeService : InputMethodService() {
             setInputView(onCreateInputView())
         }
         if (!restarting) session.resetContext()
+        cancelToggleConfirmTimer()
         lastTableKey = null
         clientContextValid = false
         isComposing = false
@@ -288,6 +318,7 @@ class ZinnaImeService : InputMethodService() {
         clientContextValid = false
         // candidatesStart < 0 means the editor is no longer showing a composing region.
         if (candidatesStart < 0 && isComposing) {
+            cancelToggleConfirmTimer()
             session.resetContext()
             isComposing = false
             lastTableKey = null
@@ -297,6 +328,7 @@ class ZinnaImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        cancelToggleConfirmTimer()
         // Anything half-composed at this point can no longer be committed anywhere sensible.
         session.resetContext()
         currentInputConnection?.finishComposingText()
@@ -309,6 +341,7 @@ class ZinnaImeService : InputMethodService() {
         clipboardPollingActive = false
         clipboardPoller.shutdownNow()
         clipboardUiHandler.removeCallbacksAndMessages(null)
+        cancelToggleConfirmTimer()
         clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
         clipboardManager = null
         session.close()
@@ -316,19 +349,28 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun onKeyOutput(output: KeyOutput, key: KeySpec, direction: FlickDirection) {
+        // Character keys restart the settle timer below; everything else cancels it, because
+        // the action itself already ends (or moves past) any pending toggle cycle.
+        if (output.action !is KeyAction.Input && output.action !is KeyAction.ModifyChar) {
+            cancelToggleConfirmTimer()
+        }
         when (val action = output.action) {
             is KeyAction.Input -> {
                 refreshClientContext()
                 endTogglingIfRepeat(action.text)
                 render(session.sendText(action.text))
                 lastTableKey = action.text
+                restartToggleConfirmTimer()
             }
 
             // The dakuten/small-kana cycle is a table entry, not a session command: mozc's flick
             // table maps '*' onto "advance the preceding kana one step" (あ→ぁ→あ, は→ば→ぱ→は).
             // Deliberately outside endTogglingIfRepeat: the cycle *is* mozc's toggling, so ending
             // it between two presses of this key resets は→ば→ぱ back to は.
-            is KeyAction.ModifyChar -> render(session.sendText(CYCLE_MODIFIER_KEY))
+            is KeyAction.ModifyChar -> {
+                render(session.sendText(CYCLE_MODIFIER_KEY))
+                restartToggleConfirmTimer()
+            }
 
             is KeyAction.InsertSymbol -> handleSymbol(action.text)
 
@@ -710,6 +752,7 @@ class ZinnaImeService : InputMethodService() {
      * finish what it was composing.
      */
     private fun onCandidateSelected(candidate: MozcSession.Candidate) {
+        cancelToggleConfirmTimer()
         candidateView?.expanded = false
         if (candidate.id >= 0) {
             render(session.selectCandidate(candidate.id))
@@ -753,6 +796,7 @@ class ZinnaImeService : InputMethodService() {
         actions += CandidateStripView.Action(BACK_LABEL) { showIdleActions() }
         for (text in clipboard.items()) {
             actions += CandidateStripView.Action(chipLabel(text)) {
+                cancelToggleConfirmTimer()
                 if (isComposing) render(session.submit())
                 currentInputConnection?.commitText(text, 1)
                 showIdleActions()

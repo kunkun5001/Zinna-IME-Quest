@@ -43,18 +43,24 @@ jobs:
           path: ~/.android/debug.keystore
           key: debug-keystore-v1
 
-      - name: Restore bootstrapped bazel
-        id: bazel-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            third_party/bazel-dist/output/bazel
-            third_party/bazel-*-dist.zip
-          key: bazel-${{ hashFiles('scripts/bootstrap_bazel.sh') }}
-
-      - name: Bootstrap bazel
-        if: steps.bazel-cache.outputs.cache-hit != 'true'
-        run: ./scripts/bootstrap_bazel.sh
+      # CI does not need the from-source bazel bootstrap (that exists for
+      # F-Droid reproducibility); a prebuilt bazelisk is enough here.
+      # build_mozc.sh picks bazelisk up from PATH.
+      - name: Ensure bazelisk
+        run: |
+          set -o pipefail
+          {
+            if command -v bazelisk > /dev/null; then
+              echo "bazelisk on PATH: $(command -v bazelisk)"
+            else
+              echo "Installing bazelisk v1.25.0"
+              curl -fsSL -o /tmp/bazelisk \
+                https://github.com/bazelbuild/bazelisk/releases/download/v1.25.0/bazelisk-linux-amd64
+              chmod +x /tmp/bazelisk
+              sudo mv /tmp/bazelisk /usr/local/bin/bazelisk
+            fi
+            bazelisk version || true
+          } 2>&1 | tee -a ci.log
 
       # libmozc.so + mozc.data only change when the mozc pin, the patch stack
       # or the dictionary inputs change, so cache the staged artifacts and
@@ -71,27 +77,36 @@ jobs:
 
       - name: Fetch dictionaries
         if: steps.mozc-cache.outputs.cache-hit != 'true'
-        run: ./scripts/fetch_dictionaries.sh
+        run: |
+          set -o pipefail
+          ./scripts/fetch_dictionaries.sh 2>&1 | tee -a ci.log
 
       - name: Build mozc
         if: steps.mozc-cache.outputs.cache-hit != 'true'
         run: |
-          if [ -d "$ANDROID_HOME/ndk" ]; then
-            NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
-            export ANDROID_NDK_HOME="$NDK_DIR"
-            echo "Using NDK: $ANDROID_NDK_HOME"
-          fi
-          ./scripts/build_mozc.sh
+          set -o pipefail
+          {
+            if [ -d "$ANDROID_HOME/ndk" ]; then
+              NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
+              export ANDROID_NDK_HOME="$NDK_DIR"
+              echo "Using NDK: $ANDROID_NDK_HOME"
+            fi
+            ./scripts/build_mozc.sh
+          } 2>&1 | tee -a ci.log
 
       - name: Generate layouts
         run: |
-          python3 scripts/gen_flick_layout.py
-          python3 scripts/gen_qwerty_layout.py
+          set -o pipefail
+          {
+            python3 scripts/gen_flick_layout.py
+            python3 scripts/gen_qwerty_layout.py
+          } 2>&1 | tee -a ci.log
 
       - name: Assemble debug APK
         run: |
+          set -o pipefail
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee -a ci.log
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
@@ -100,3 +115,12 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
           if-no-files-found: error
+
+      - name: Upload CI log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-log
+          path: ci.log
+          retention-days: 14
+          if-no-files-found: ignore

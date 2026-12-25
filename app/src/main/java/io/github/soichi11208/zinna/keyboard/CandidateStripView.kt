@@ -7,6 +7,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.HapticFeedbackConstants
+import android.text.TextUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -49,8 +50,51 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             for (i in 0 until container.childCount) {
                 applyTheme(container.getChildAt(i) as TextView)
             }
+            applyTheme(micButton)
+            applyTheme(voiceLabel)
+            applyMicState()
             invalidate()
         }
+
+    /** Told when the mic button at the strip's right end is tapped. */
+    var micListener: (() -> Unit)? = null
+
+    private var micListening = false
+
+    /**
+     * Shows whether voice recognition is running: the button takes the pressed-key colour
+     * and swaps its label, so the state reads at a glance from across the panel.
+     */
+    fun setMicListening(listening: Boolean) {
+        micListening = listening
+        applyMicState()
+    }
+
+    private fun applyMicState() {
+        micButton.text = if (micListening) "停止" else "音声"
+        if (micListening) {
+            micButton.setBackgroundColor(theme.keyPressedColor)
+        } else {
+            micButton.background = null
+        }
+    }
+
+    /**
+     * Covers the strip with a status line — the partial recognition result while listening,
+     * or a short message afterwards. Null restores the candidates/actions underneath.
+     */
+    fun setVoiceStatus(text: String?) {
+        if (text == null) {
+            voiceLabel.visibility = GONE
+            oneLine.visibility = if (expanded) GONE else VISIBLE
+            wrapped.visibility = if (expanded) VISIBLE else GONE
+        } else {
+            voiceLabel.text = text
+            voiceLabel.visibility = VISIBLE
+            oneLine.visibility = GONE
+            wrapped.visibility = GONE
+        }
+    }
 
     /** Which chip currently carries the focus highlight, so only the two that change are touched. */
     private var focusedChild = -1
@@ -108,10 +152,53 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     /** Whichever container is on screen; everything else here works through this. */
     private val container: ViewGroup get() = if (expanded) grid else row
 
+    /**
+     * Voice input, pinned to the strip's right end on every layout. The candidate area
+     * scrolls underneath it, so the scroll views carry right padding of the same width.
+     */
+    private val micButton = TextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        contentDescription = "音声入力"
+        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
+        setOnClickListener { clicked ->
+            if (theme.hapticFeedback) {
+                clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            micListener?.invoke()
+        }
+    }
+
+    /** Partial recognition result / status line; see [setVoiceStatus]. */
+    private val voiceLabel = TextView(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.START
+        visibility = GONE
+    }
+
     init {
+        val micWidth = (84 * resources.displayMetrics.density).toInt()
         // Transparent so the panel behind — colour or the user's background image — shows through.
         addView(oneLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wrapped, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        oneLine.setPadding(0, 0, micWidth, 0)
+        wrapped.setPadding(0, 0, micWidth, 0)
+        addView(
+            voiceLabel,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+                rightMargin = micWidth
+            },
+        )
+        addView(
+            micButton,
+            LayoutParams(micWidth, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            },
+        )
+        applyTheme(micButton)
+        applyTheme(voiceLabel)
+        applyMicState()
     }
 
     /**

@@ -2,11 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      No uses-permission elements at all, and that is the point: conversion runs entirely inside
-      libmozc.so against the bundled mozc.data, so the app has no way to reach the network even if
-      a future dependency tried to. Any PR that adds android.permission.INTERNET is changing the
+      RECORD_AUDIO is the one permission, added for voice input through the platform
+      SpeechRecognizer (on Quest, Meta's system recognizer). Conversion itself still runs
+      entirely inside libmozc.so against the bundled mozc.data, and there is still no
+      INTERNET permission: the app itself has no way to reach the network even if a future
+      dependency tried to. Any PR that adds android.permission.INTERNET is changing the
       product, not just the manifest.
     -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!--
       allowBackup is off deliberately. The profile directory holds mozc's conversion-learning

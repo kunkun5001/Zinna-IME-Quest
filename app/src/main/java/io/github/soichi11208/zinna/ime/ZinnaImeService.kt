@@ -1,10 +1,17 @@
 package io.github.soichi11208.zinna.ime
 
+import android.Manifest
 import android.content.Context
 import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.inputmethodservice.InputMethodService
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.UnderlineSpan
@@ -33,6 +40,7 @@ import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
+import io.github.soichi11208.zinna.settings.SettingsActivity
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
@@ -119,6 +127,150 @@ class ZinnaImeService : InputMethodService() {
 
     private fun cancelToggleConfirmTimer() {
         toggleConfirmHandler.removeCallbacks(toggleConfirmRunnable)
+    }
+
+    /**
+     * Voice input through the platform [SpeechRecognizer] — on Quest that is Meta's system
+     * recognizer, verified on device to return Japanese partial and final results (with
+     * punctuation) for the default service. The on-device recognizer has no Japanese, and
+     * checkRecognitionSupport reports no languages at all, so neither is consulted: the
+     * default recognizer is simply asked, and errors surface in the strip.
+     */
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceListening = false
+    private val voiceStatusHandler = Handler(Looper.getMainLooper())
+    private val clearVoiceStatus = Runnable {
+        if (!voiceListening) candidateView?.setVoiceStatus(null)
+    }
+
+    private fun onMicButton() {
+        if (voiceListening) {
+            // Second tap: stop and take whatever was heard so far as the final result.
+            runCatching { speechRecognizer?.stopListening() }
+            return
+        }
+        cancelToggleConfirmTimer()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            // An IME service cannot request permissions; the settings screen can.
+            showVoiceMessage("マイクの許可が必要です。設定画面を開きます")
+            runCatching {
+                startActivity(
+                    Intent(this, SettingsActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { Log.w(TAG, "could not open settings for mic permission", it) }
+            return
+        }
+        startVoiceInput()
+    }
+
+    private fun startVoiceInput() {
+        val recognizer = speechRecognizer ?: runCatching {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        }.getOrNull()?.also { speechRecognizer = it }
+        if (recognizer == null) {
+            showVoiceMessage("音声認識を使えませんでした")
+            return
+        }
+        recognizer.setRecognitionListener(voiceListener)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        voiceListening = true
+        voiceStatusHandler.removeCallbacks(clearVoiceStatus)
+        candidateView?.expanded = false
+        candidateView?.setMicListening(true)
+        candidateView?.setVoiceStatus("聞き取り中…")
+        // Like Gboard, fold the keyboard away while listening: the strip alone — partial
+        // text plus the stop button — is all that is needed, and the panel shrinks with it.
+        keyboardView?.visibility = View.GONE
+        runCatching { recognizer.startListening(intent) }
+            .onFailure {
+                Log.w(TAG, "startListening failed", it)
+                endVoiceInput(message = "音声認識を開始できませんでした")
+            }
+    }
+
+    /** Restores the keyboard and strip after recognition ends, however it ends. */
+    private fun endVoiceInput(message: String? = null) {
+        voiceListening = false
+        candidateView?.setMicListening(false)
+        if (candidateView?.expanded != true) keyboardView?.visibility = View.VISIBLE
+        if (message != null) {
+            showVoiceMessage(message)
+        } else {
+            candidateView?.setVoiceStatus(null)
+            if (!isComposing) showIdleActions()
+        }
+    }
+
+    /** Cancels recognition without committing anything, and frees the recognizer. */
+    private fun cancelVoiceInput() {
+        if (voiceListening) runCatching { speechRecognizer?.cancel() }
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        if (voiceListening) endVoiceInput()
+    }
+
+    private fun showVoiceMessage(message: String) {
+        candidateView?.setVoiceStatus(message)
+        voiceStatusHandler.removeCallbacks(clearVoiceStatus)
+        voiceStatusHandler.postDelayed(clearVoiceStatus, VOICE_MESSAGE_MS)
+    }
+
+    private val voiceListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) = Unit
+        override fun onBeginningOfSpeech() = Unit
+        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+        override fun onEndOfSpeech() = Unit
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val text = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+            if (!text.isNullOrEmpty()) candidateView?.setVoiceStatus(text)
+        }
+
+        override fun onResults(results: Bundle?) {
+            val text = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+            if (text.isNullOrEmpty()) {
+                endVoiceInput(message = "聞き取れませんでした")
+                return
+            }
+            // Settle whatever was being typed first, then commit the recognised text as-is,
+            // punctuation included.
+            if (isComposing) render(session.submit())
+            currentInputConnection?.commitText(text, 1)
+            lastTableKey = null
+            clientContextValid = false
+            endVoiceInput()
+        }
+
+        override fun onError(error: Int) {
+            Log.w(TAG, "speech recognition error $error")
+            endVoiceInput(
+                message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "聞き取れませんでした"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        "マイクの許可が必要です"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "音声認識が混み合っています"
+                    else -> "音声認識でエラーが起きました"
+                }
+            )
+        }
     }
 
     /**
@@ -214,6 +366,7 @@ class ZinnaImeService : InputMethodService() {
         val candidates = CandidateStripView(this).apply {
             theme = this@ZinnaImeService.theme
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
+            micListener = ::onMicButton
             // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
             // usable, and there is nothing to type while reading the list anyway.
             expandedListener = CandidateStripView.OnExpandedChangeListener { open ->
@@ -326,8 +479,14 @@ class ZinnaImeService : InputMethodService() {
         }
     }
 
+    override fun onFinishInputView(finishingInput: Boolean) {
+        cancelVoiceInput()
+        super.onFinishInputView(finishingInput)
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
+        cancelVoiceInput()
         cancelToggleConfirmTimer()
         // Anything half-composed at this point can no longer be committed anywhere sensible.
         session.resetContext()
@@ -341,6 +500,8 @@ class ZinnaImeService : InputMethodService() {
         clipboardPollingActive = false
         clipboardPoller.shutdownNow()
         clipboardUiHandler.removeCallbacksAndMessages(null)
+        cancelVoiceInput()
+        voiceStatusHandler.removeCallbacksAndMessages(null)
         cancelToggleConfirmTimer()
         clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
         clipboardManager = null
@@ -349,6 +510,8 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun onKeyOutput(output: KeyOutput, key: KeySpec, direction: FlickDirection) {
+        // Typing takes over from dictation; the two must not write into the editor at once.
+        if (voiceListening) cancelVoiceInput()
         // Character keys restart the settle timer below; everything else cancels it, because
         // the action itself already ends (or moves past) any pending toggle cycle.
         if (output.action !is KeyAction.Input && output.action !is KeyAction.ModifyChar) {
@@ -840,5 +1003,8 @@ class ZinnaImeService : InputMethodService() {
          * this, so a short window is enough and keeps the round trip small.
          */
         private const val PRECEDING_TEXT_CHARS = 64
+
+        /** How long a voice status message stays in the strip. */
+        private const val VOICE_MESSAGE_MS = 1800L
     }
 }

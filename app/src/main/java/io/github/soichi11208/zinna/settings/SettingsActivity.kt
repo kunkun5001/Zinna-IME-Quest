@@ -1,7 +1,9 @@
 package io.github.soichi11208.zinna.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -95,6 +97,8 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
         BackupCard()
 
         KeyboardCard()
+
+        VoiceCard()
 
         AppearanceCard()
 
@@ -474,6 +478,44 @@ private fun KeyboardCard() {
                 onValueChangeFinished = { settings.keyHeightScale = heightScale },
                 valueRange = ImeSettings.MIN_KEY_HEIGHT_SCALE..ImeSettings.MAX_KEY_HEIGHT_SCALE,
             )
+        }
+    }
+}
+
+/**
+ * Microphone permission for voice input. The IME service cannot request permissions, so
+ * this screen is where the grant happens; the mic button on the keyboard sends the user
+ * here when it is missing.
+ */
+@Composable
+private fun VoiceCard() {
+    val context = LocalContext.current
+    var granted by remember {
+        mutableStateOf(
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val request = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted = it }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("音声入力", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "候補バーの右端のマイクボタンで、端末の音声認識を使って入力できます。" +
+                    "認識は端末の音声認識サービスが行います",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (granted) {
+                Text("マイクは許可されています", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Button(
+                    onClick = { request.launch(Manifest.permission.RECORD_AUDIO) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("マイクを許可する") }
+            }
         }
     }
 }

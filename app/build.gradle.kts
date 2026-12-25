@@ -58,6 +58,10 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            // When a signing key is configured (CI injects it from secrets), sign debug builds
+            // with it too, so successive CI builds share one signature and install over each
+            // other on device. Without keystore.properties this stays the default debug key.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

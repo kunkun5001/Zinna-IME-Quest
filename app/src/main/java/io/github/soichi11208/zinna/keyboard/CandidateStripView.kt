@@ -662,6 +662,13 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 view.setTag(R.id.chip_icon, action.iconRes)
                 view.setCompoundDrawablesRelativeWithIntrinsicBounds(action.iconRes, 0, 0, 0)
             }
+            // Icon-only chips: TextView centres icon + drawable padding +
+            // text as one group, so the padding kept for labelled chips
+            // shoves a lone icon off the centre of its key face.
+            view.compoundDrawablePadding =
+                if (action.label.isEmpty() || action.iconRes == 0) 0
+                else (6 * resources.displayMetrics.density).toInt()
+            view.gravity = Gravity.CENTER
             // A key face of its own — key colour (opacity included), key
             // corner radius — with margins so the icons breathe.
             view.background = toolbarChipBackground()

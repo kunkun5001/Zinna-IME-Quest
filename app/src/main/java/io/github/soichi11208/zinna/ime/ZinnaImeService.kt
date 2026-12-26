@@ -100,6 +100,9 @@ class ZinnaImeService : InputMethodService() {
     /** The spare-column panel beside the keys, when the setting asks for one. */
     private var sidePanelView: View? = null
 
+    /** The window container, so fold state can reach its layout. */
+    private var windowLayoutView: KeyboardWindowLayout? = null
+
     /** Chip grid inside the side panel in CANDIDATES mode; null otherwise. */
     private var sideCandidateGrid: FlowLayout? = null
 
@@ -487,6 +490,10 @@ class ZinnaImeService : InputMethodService() {
             candidateView?.expanded == true ||
             voiceMinimized
         keyboardView?.visibility = if (hidden) View.GONE else View.VISIBLE
+        // The folded bar keeps a stable centred place of its own; the
+        // container needs the fold state to stop applying the width
+        // scale and side alignment to it.
+        windowLayoutView?.minimized = voiceMinimized
         refreshSideVisibility()
     }
 
@@ -807,6 +814,8 @@ class ZinnaImeService : InputMethodService() {
             doOnAttach { ViewCompat.requestApplyInsets(it) }
         }
         windowLayout = window
+        windowLayoutView = window
+        window.minimized = voiceMinimized
         return window
     }
 
@@ -1679,10 +1688,9 @@ class ZinnaImeService : InputMethodService() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(theme.backgroundColor)
-            }
+            // No fill of its own: the backdrop (background image included)
+            // now spans the spare column too, and an opaque panel here
+            // would black it out again. Buttons carry their own key faces.
             // The column is ours: taps between its buttons should not fall
             // through to whatever is behind the keyboard.
             isClickable = true

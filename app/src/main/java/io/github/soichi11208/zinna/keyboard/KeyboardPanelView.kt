@@ -292,9 +292,25 @@ class KeyboardWindowLayout(
             requestLayout()
         }
 
+    /**
+     * Minimised (folded) bar: the strip and its background ignore the
+     * width scale and side alignment and sit centred at a stable width,
+     * so folding does not drag the bar to wherever the keys were parked.
+     */
+    var minimized: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
     // Measured geometry shared with onLayout.
     private var panelWidth = 0
     private var panelLeft = 0
+    private var stripWidth = 0
+    private var stripLeft = 0
+    private var backdropWidth = 0
+    private var backdropLeft = 0
     private var bodyHeight = 0
     private var side: SparePlacement? = null
 
@@ -340,22 +356,11 @@ class KeyboardWindowLayout(
             else -> 0
         }
         val totalHeight = stripHeightPx + bodyHeight
-        strip.measure(
-            MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(
-                if (stripExpanded) totalHeight else stripHeightPx,
-                MeasureSpec.EXACTLY,
-            ),
-        )
-        panel.measure(
-            MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(totalHeight + paddingBottom, MeasureSpec.EXACTLY),
-        )
         // The spare column only exists beside a visible key area: minimised,
         // expanded, or overlaid, there is no column to fill.
         side = if (
             sidePanel.visibility != GONE && bodyHeight > 0 &&
-            !stripExpanded && overlay.visibility == GONE
+            !stripExpanded && overlay.visibility == GONE && !minimized
         ) {
             sparePlacement(
                 availableWidth, panelWidth, alignment,
@@ -370,6 +375,51 @@ class KeyboardWindowLayout(
                 MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),
             )
         }
+        // Strip placement: normally the panel's width and side; minimised,
+        // a stable centred bar that the width scale cannot drag around.
+        if (minimized) {
+            stripWidth = (availableWidth *
+                max(widthFraction.coerceIn(0f, 1f), MINIMIZED_WIDTH_FRACTION)).toInt()
+                .coerceAtLeast(1)
+            stripLeft = alignedChildLeft(
+                availableWidth, stripWidth, KeyboardAlignment.CENTER,
+            )
+        } else {
+            stripWidth = panelWidth
+            stripLeft = panelLeft
+        }
+        strip.measure(
+            MeasureSpec.makeMeasureSpec(stripWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(
+                if (stripExpanded) totalHeight else stripHeightPx,
+                MeasureSpec.EXACTLY,
+            ),
+        )
+        // The backdrop spans the panel plus the spare column when one is
+        // showing, so the background image runs continuously behind both
+        // instead of stopping at the panel edge and leaving the side
+        // column a solid black slab. Minimised, it matches the bar.
+        val placement = side
+        when {
+            minimized -> {
+                backdropLeft = stripLeft
+                backdropWidth = stripWidth
+            }
+            placement != null -> {
+                backdropLeft = minOf(panelLeft, placement.left)
+                backdropWidth =
+                    maxOf(panelLeft + panelWidth, placement.left + placement.width) -
+                        backdropLeft
+            }
+            else -> {
+                backdropLeft = panelLeft
+                backdropWidth = panelWidth
+            }
+        }
+        panel.measure(
+            MeasureSpec.makeMeasureSpec(backdropWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(totalHeight + paddingBottom, MeasureSpec.EXACTLY),
+        )
         setMeasuredDimension(
             resolveSize(availableWidth + paddingLeft + paddingRight, widthMeasureSpec),
             resolveSize(totalHeight + paddingTop + paddingBottom, heightMeasureSpec),
@@ -384,12 +434,14 @@ class KeyboardWindowLayout(
         // The background runs into the bottom inset so the panel reaches the
         // screen edge while the keys sit clear of the navigation bar.
         panel.layout(
-            panelX, contentTop,
-            panelX + panel.measuredWidth, contentTop + panel.measuredHeight,
+            contentLeft + backdropLeft, contentTop,
+            contentLeft + backdropLeft + panel.measuredWidth,
+            contentTop + panel.measuredHeight,
         )
         strip.layout(
-            panelX, contentTop,
-            panelX + strip.measuredWidth, contentTop + strip.measuredHeight,
+            contentLeft + stripLeft, contentTop,
+            contentLeft + stripLeft + strip.measuredWidth,
+            contentTop + strip.measuredHeight,
         )
         keyboard.layout(
             contentLeft, bodyTop,
@@ -417,5 +469,8 @@ class KeyboardWindowLayout(
     companion object {
         /** Narrower than this and the spare column is a sliver, not a panel. */
         const val MIN_SIDE_WIDTH_DP = 120
+
+        /** The minimised bar never shrinks below this share of the window. */
+        const val MINIMIZED_WIDTH_FRACTION = 0.75f
     }
 }

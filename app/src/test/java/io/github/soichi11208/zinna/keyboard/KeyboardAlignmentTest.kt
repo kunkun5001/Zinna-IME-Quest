@@ -7,6 +7,21 @@ import org.junit.Test
 class KeyboardAlignmentTest {
 
     @Test
+    fun bodyShrinksUnderTotalHeightCap() {
+        // Cap 475 = strip 79 + keys 396. Default strip: keys keep natural.
+        assertEquals(396, cappedBodyHeight(396, 79, 0, 475))
+        // Taller strip: keys give up the difference, total stays at cap.
+        assertEquals(317, cappedBodyHeight(396, 158, 0, 475))
+        // Preview field also comes out of the key area.
+        assertEquals(342, cappedBodyHeight(396, 79, 54, 475))
+        // Thinner strip does not stretch the keys past natural.
+        assertEquals(396, cappedBodyHeight(396, 40, 0, 475))
+        // No cap, and an impossible cap floors at zero rather than negative.
+        assertEquals(396, cappedBodyHeight(396, 158, 54, 0))
+        assertEquals(0, cappedBodyHeight(396, 500, 54, 475))
+    }
+
+    @Test
     fun leftCentreRight() {
         assertEquals(0, alignedChildLeft(1000, 750, KeyboardAlignment.LEFT))
         assertEquals(125, alignedChildLeft(1000, 750, KeyboardAlignment.CENTER))

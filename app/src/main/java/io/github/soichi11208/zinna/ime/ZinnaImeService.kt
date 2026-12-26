@@ -34,6 +34,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.SpannableString
+import android.text.TextUtils
 import android.text.Spanned
 import android.text.style.UnderlineSpan
 import android.util.Log
@@ -101,6 +102,9 @@ class ZinnaImeService : InputMethodService() {
 
     private var keyboardView: FlickKeyboardView? = null
     private var candidateView: CandidateStripView? = null
+
+    /** Independent input field above the strip; see [refreshInputPreview]. */
+    private var inputPreviewView: TextView? = null
 
     /** The spare-column panel beside the keys, when the setting asks for one. */
     private var sidePanelView: View? = null
@@ -739,6 +743,41 @@ class ZinnaImeService : InputMethodService() {
             resources.displayMetrics.density).toInt()
         collapsedStripHeight = stripHeight
 
+        // Independent input field at the very top: on a Quest panel the
+        // keys fill the view, so what is being typed is mirrored here
+        // instead of only in the app behind the keyboard. Its height and
+        // any strip growth come out of the key area under the total cap
+        // below, so the window itself never grows past the default size.
+        val preview = TextView(this).apply {
+            setTextColor(this@ZinnaImeService.theme.candidateTextColor)
+            setTextSize(
+                TypedValue.COMPLEX_UNIT_SP,
+                this@ZinnaImeService.theme.labelSizeSp + 2f,
+            )
+            gravity = Gravity.CENTER_VERTICAL
+            singleLine = true
+            ellipsize = TextUtils.TruncateAt.START
+            setPadding(dp(16), 0, dp(16), 0)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(this@ZinnaImeService.theme.candidateBackgroundColor)
+            }
+            text = INPUT_PREVIEW_PLACEHOLDER
+            visibility = if (settings.showInputPreview) View.VISIBLE else View.GONE
+        }
+        inputPreviewView = preview
+        val previewHeight = (theme.keyHeightDp * INPUT_PREVIEW_HEIGHT_FRACTION *
+            resources.displayMetrics.density).toInt()
+        // Total-height cap: the strip at its (thinner) default plus the
+        // natural key area. Raising the strip or showing the preview
+        // shrinks the keys rather than sinking the keyboard.
+        val rowCount = loaded?.rows?.size ?: 4
+        val maxTotalHeight = (
+            theme.keyHeightDp * (
+                ImeSettings.DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE + rowCount
+                ) * resources.displayMetrics.density
+            ).toInt()
+
         val keyboard = FlickKeyboardView(this).apply {
             theme = this@ZinnaImeService.theme
             layout = loaded
@@ -786,12 +825,15 @@ class ZinnaImeService : InputMethodService() {
             settings.keyboardPlacement.widthFraction,
             settings.keyboardPlacement.alignment,
             panel,
+            preview,
             candidates,
             keyboard,
             sidePanel,
             overlay,
         ).apply {
             stripHeightPx = stripHeight
+            previewHeightPx = previewHeight
+            maxTotalHeightPx = maxTotalHeight
             // The IME window runs edge-to-edge from targetSdk 35, so it extends underneath the
             // navigation bar and the bottom key row ends up beneath the gesture pill. Padding
             // lifts the keys clear while the panel background keeps covering the strip behind
@@ -1464,6 +1506,34 @@ class ZinnaImeService : InputMethodService() {
         ic.setSelection(target, target)
     }
 
+    /**
+     * Mirrors the editor text around the cursor into the preview field.
+     *
+     * Shows what precedes the cursor plus the live composition, tail
+     * visible (the field ellipsises at the start). Password fields show
+     * dots only — the whole point of the field is that it is readable,
+     * which is exactly what a password must not be. Cheap enough to call
+     * on every render; the read is one short IPC.
+     */
+    private fun refreshInputPreview() {
+        val view = inputPreviewView ?: return
+        if (!settings.showInputPreview) return
+        if (isPasswordField(currentInputEditorInfo?.inputType ?: 0)) {
+            view.text = "••••••••"
+            return
+        }
+        val preedit = if (isComposing) lastState?.preedit.orEmpty() else ""
+        var before = currentInputConnection
+            ?.getTextBeforeCursor(INPUT_PREVIEW_CHARS, 0)?.toString().orEmpty()
+        // The editor's composing span is part of the text before the
+        // cursor; drop it there so it is not shown twice.
+        if (preedit.isNotEmpty() && before.endsWith(preedit)) {
+            before = before.dropLast(preedit.length)
+        }
+        val shown = (before + preedit).replace("\n", " ")
+        view.text = shown.ifEmpty { INPUT_PREVIEW_PLACEHOLDER }
+    }
+
     private fun render(state: MozcSession.State?) {
         // No editor connection happens in the settings preview (the real IME
         // shown with no input field): composition and candidates still render
@@ -1539,6 +1609,7 @@ class ZinnaImeService : InputMethodService() {
             currentFocusedCandidate = focused
             refreshSideCandidates()
         }
+        refreshInputPreview()
     }
 
 
@@ -1642,6 +1713,7 @@ class ZinnaImeService : InputMethodService() {
      * common copy-then-paste round trip is one tap instead of a trip into history.
      */
     private fun showIdleActions() {
+        refreshInputPreview()
         stripContent = StripContent.IDLE_ACTIONS
         currentCandidates = emptyList()
         currentFocusedCandidate = -1
@@ -2600,6 +2672,11 @@ class ZinnaImeService : InputMethodService() {
          * this, so a short window is enough and keeps the round trip small.
          */
         private const val PRECEDING_TEXT_CHARS = 64
+        private const val INPUT_PREVIEW_PLACEHOLDER = "入力中の文字列がここに出ます"
+        private const val INPUT_PREVIEW_CHARS = 48
+
+        /** Preview field height as a fraction of one key height. */
+        private const val INPUT_PREVIEW_HEIGHT_FRACTION = 0.55f
 
         /** How long a voice status message stays in the strip. */
         private const val VOICE_MESSAGE_MS = 1800L

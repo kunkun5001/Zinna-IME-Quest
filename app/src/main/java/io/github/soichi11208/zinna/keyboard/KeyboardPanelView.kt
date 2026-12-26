@@ -312,6 +312,27 @@ fun sparePlacement(
 }
 
 /**
+ * Body (key area) height under a total-height cap.
+ *
+ * The cap is the whole window's budget: preview field + candidate strip +
+ * body may not exceed it, so raising the strip height (or showing the
+ * preview) shrinks the keys instead of pushing the keyboard past the
+ * window's edge, where Quest clips it. A cap of 0 means uncapped, and
+ * the body never grows past its natural height just because the strip
+ * got thinner. Pure arithmetic so the rule is testable off-device.
+ */
+fun cappedBodyHeight(
+    naturalBodyHeight: Int,
+    stripHeight: Int,
+    previewHeight: Int,
+    maxTotalHeight: Int,
+): Int {
+    if (maxTotalHeight <= 0) return naturalBodyHeight
+    val budget = maxTotalHeight - stripHeight - previewHeight
+    return minOf(naturalBodyHeight, budget).coerceAtLeast(0)
+}
+
+/**
  * The whole IME window: panel background and candidate strip at
  * [widthFraction] of the window aligned to [alignment], the key rows
  * spanning the full window width (each row places itself inside that span,
@@ -329,6 +350,7 @@ class KeyboardWindowLayout(
     private val widthFraction: Float,
     private val alignment: KeyboardAlignment,
     private val panel: View,
+    private val preview: View,
     private val strip: View,
     private val keyboard: View,
     private val sidePanel: View,
@@ -337,6 +359,16 @@ class KeyboardWindowLayout(
 
     /** Collapsed candidate strip height, in pixels. */
     var stripHeightPx: Int = 0
+
+    /** Independent input-field height above the strip, in pixels. */
+    var previewHeightPx: Int = 0
+
+    /**
+     * Cap on preview + strip + body, in pixels; 0 is uncapped. See
+     * [cappedBodyHeight]: past the cap the key area shrinks, the window
+     * does not grow.
+     */
+    var maxTotalHeightPx: Int = 0
 
     /**
      * The expanded candidate list covers the key area: the strip grows to
@@ -369,6 +401,7 @@ class KeyboardWindowLayout(
     private var backdropWidth = 0
     private var backdropLeft = 0
     private var bodyHeight = 0
+    private var previewHeight = 0
     private var side: SparePlacement? = null
 
     init {
@@ -381,6 +414,7 @@ class KeyboardWindowLayout(
         // overlay over everything in the panel.
         addView(panel)
         addView(sidePanel)
+        addView(preview)
         addView(strip)
         addView(keyboard)
         addView(overlay)
@@ -400,19 +434,36 @@ class KeyboardWindowLayout(
         )
         val keyboardHeight = keyboard.measuredHeight
         val overlayHeight = overlay.layoutParams?.height?.takeIf { it > 0 } ?: keyboardHeight
-        if (overlay.visibility != GONE) {
-            overlay.measure(
-                MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(overlayHeight, MeasureSpec.EXACTLY),
-            )
+        // The preview field sits above the strip, except minimised, where
+        // the folded bar keeps its stable strip-only form.
+        previewHeight = if (minimized || preview.visibility == GONE) {
+            0
+        } else {
+            previewHeightPx
         }
-        bodyHeight = when {
+        val naturalBody = when {
             stripExpanded -> keyboardHeight
             overlay.visibility != GONE -> overlayHeight
             keyboard.visibility != GONE -> keyboardHeight
             else -> 0
         }
-        val totalHeight = stripHeightPx + bodyHeight
+        bodyHeight = cappedBodyHeight(
+            naturalBody, stripHeightPx, previewHeight, maxTotalHeightPx,
+        )
+        if (overlay.visibility != GONE) {
+            overlay.measure(
+                MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),
+            )
+        }
+        if (keyboard.visibility != GONE && bodyHeight != keyboardHeight) {
+            // Squeezed by the cap: rows share the height that is left.
+            keyboard.measure(
+                MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),
+            )
+        }
+        val totalHeight = previewHeight + stripHeightPx + bodyHeight
         // The spare column only exists beside a visible key area: minimised,
         // expanded, or overlaid, there is no column to fill.
         side = if (
@@ -447,10 +498,16 @@ class KeyboardWindowLayout(
         strip.measure(
             MeasureSpec.makeMeasureSpec(stripWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(
-                if (stripExpanded) totalHeight else stripHeightPx,
+                if (stripExpanded) stripHeightPx + bodyHeight else stripHeightPx,
                 MeasureSpec.EXACTLY,
             ),
         )
+        if (previewHeight > 0) {
+            preview.measure(
+                MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(previewHeight, MeasureSpec.EXACTLY),
+            )
+        }
         // The backdrop spans the panel plus the spare column when one is
         // showing, so the background image runs continuously behind both
         // instead of stopping at the panel edge and leaving the side
@@ -486,7 +543,7 @@ class KeyboardWindowLayout(
         val contentLeft = paddingLeft
         val contentTop = paddingTop
         val panelX = contentLeft + panelLeft
-        val bodyTop = contentTop + stripHeightPx
+        val bodyTop = contentTop + previewHeight + stripHeightPx
         // The background runs into the bottom inset so the panel reaches the
         // screen edge while the keys sit clear of the navigation bar.
         panel.layout(
@@ -494,10 +551,19 @@ class KeyboardWindowLayout(
             contentLeft + backdropLeft + panel.measuredWidth,
             contentTop + panel.measuredHeight,
         )
+        if (previewHeight > 0) {
+            preview.layout(
+                panelX, contentTop,
+                panelX + preview.measuredWidth,
+                contentTop + preview.measuredHeight,
+            )
+        } else {
+            preview.layout(0, 0, 0, 0)
+        }
         strip.layout(
-            contentLeft + stripLeft, contentTop,
+            contentLeft + stripLeft, contentTop + previewHeight,
             contentLeft + stripLeft + strip.measuredWidth,
-            contentTop + strip.measuredHeight,
+            contentTop + previewHeight + strip.measuredHeight,
         )
         keyboard.layout(
             contentLeft, bodyTop,

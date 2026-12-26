@@ -1191,10 +1191,23 @@ private fun CommonCard() {
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
+    var inputPreview by remember { mutableStateOf(settings.showInputPreview) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("共通", style = MaterialTheme.typography.titleMedium)
+
+            SwitchRow(
+                title = "キーボード上部の入力欄",
+                body = "キーボード最上部に入力中の文字列を表示します。アプリ画面が" +
+                    "キーボードで隠れていても確認できます。高さはキー側から取るので" +
+                    "キーボード全体は大きくなりません",
+                checked = inputPreview,
+                onCheckedChange = {
+                    inputPreview = it
+                    settings.showInputPreview = it
+                },
+            )
 
             Text(
                 "長押し時間  ${longPressMs.toInt()}ms",
@@ -1233,6 +1246,11 @@ private fun CommonCard() {
             Text(
                 "候補バーの高さ  ${(candidateHeight * 100).toInt()}%",
                 style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "全体の高さには上限があるので、候補バーを高くするとキー側が" +
+                    "その分低くなります",
+                style = MaterialTheme.typography.bodySmall,
             )
             Slider(
                 value = candidateHeight,

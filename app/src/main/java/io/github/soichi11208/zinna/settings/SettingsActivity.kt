@@ -12,7 +12,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,6 +61,7 @@ import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import io.github.soichi11208.zinna.keyboard.RowAlignment
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.ime.ZinnaImeService
+import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
@@ -189,8 +198,9 @@ private fun PreviewBar() {
  */
 private enum class SettingsCategory(val title: String, val subtitle: String) {
     INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズと寄せ"),
-    JAPANESE("日本語入力", "フリック感度、スペースキー、学習"),
-    QWERTY("QWERTY", "数字行、長押し記号、自動大文字化、入力音と振動"),
+    JAPANESE("日本語入力", "配列プレビュー、フリック感度、スペースキー、学習"),
+    COMMON("共通", "入力音、振動、長押し、候補バー、入力欄表示"),
+    QWERTY("QWERTY", "数字行、長押し記号、自動大文字化"),
     VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
     APPEARANCE("外観", "背景画像、キー不透明度"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
@@ -253,6 +263,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                     TestInputField()
                 }
                 SettingsCategory.JAPANESE -> JapaneseInputCard()
+                SettingsCategory.COMMON -> CommonCard()
                 SettingsCategory.QWERTY -> QwertyCard()
                 SettingsCategory.VOICE -> VoiceCard()
                 SettingsCategory.APPEARANCE -> AppearanceCard()
@@ -954,15 +965,112 @@ private fun SwitchRow(
     }
 }
 
+
+/**
+ * Gboard-style layout thumbnails at the top of the Japanese settings:
+ * the 12-key and QWERTY kana planes drawn from their real layout data,
+ * with the plane currently chosen for kana outlined. Display only —
+ * the choice itself lives in 入力方式. Handwriting / GODAN / 五十音 are
+ * deliberately absent: this keyboard does not have those planes.
+ */
+@Composable
+private fun LayoutPreview() {
+    val context = LocalContext.current
+    val settings = remember { ImeSettings(context) }
+    val repository = remember { LayoutRepository(context) }
+    val twelveKey = remember { repository.loadLayout("flick_kana") }
+    val qwerty = remember { repository.loadLayout("qwerty_kana") }
+    val kanaPlane = remember { settings.kanaPlaneLayout }
+
+    Text("配列プレビュー（かな面）", style = MaterialTheme.typography.bodyLarge)
+    twelveKey?.let {
+        MiniLayout(
+            title = "12キー（トグル／フリック）",
+            layout = it,
+            selected = kanaPlane == PlaneLayout.TWELVE_KEY,
+        )
+    }
+    qwerty?.let {
+        MiniLayout(
+            title = "QWERTY（ローマ字）",
+            layout = it,
+            selected = kanaPlane == PlaneLayout.QWERTY,
+        )
+    }
+    Text(
+        "枠で囲まれている方が現在のかな面です。切り替えは「入力方式」から",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun MiniLayout(title: String, layout: KeyboardLayout, selected: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            if (selected) "$title（使用中）" else title,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(
+                    if (selected) {
+                        Modifier.border(
+                            2.dp,
+                            MaterialTheme.colorScheme.primary,
+                            RoundedCornerShape(12.dp),
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            for (row in layout.rows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (row.padStart > 0f) {
+                        Box(Modifier.weight(row.padStart))
+                    }
+                    for (key in row.keys) {
+                        Box(
+                            modifier = Modifier
+                                .weight(key.weight)
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(MaterialTheme.colorScheme.surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                key.faceLabel,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    if (row.padEnd > 0f) {
+                        Box(Modifier.weight(row.padEnd))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Fine-grained Japanese input behaviour, Gboard-style. */
 @Composable
 private fun JapaneseInputCard() {
     val context = LocalContext.current
     val settings = remember { ImeSettings(context) }
     var flickThreshold by remember { mutableStateOf(settings.flickThresholdDp) }
-    var longPressMs by remember { mutableStateOf(settings.longPressMs.toFloat()) }
     var spaceBehavior by remember { mutableStateOf(settings.spaceKeyBehavior) }
-    var candidateHeight by remember { mutableStateOf(settings.candidateStripHeightScale) }
     var learning by remember { mutableStateOf(settings.learningEnabled) }
     var halfWidthSpace by remember { mutableStateOf(settings.halfWidthSpaceAlways) }
     var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
@@ -971,6 +1079,10 @@ private fun JapaneseInputCard() {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("日本語入力", style = MaterialTheme.typography.titleMedium)
+
+            LayoutPreview()
+
+            HorizontalDivider()
 
             Text(
                 "フリック感度  ${flickThreshold.toInt()}dp",
@@ -986,23 +1098,6 @@ private fun JapaneseInputCard() {
                 onValueChangeFinished = { settings.flickThresholdDp = flickThreshold },
                 valueRange = ImeSettings.MIN_FLICK_THRESHOLD_DP..
                     ImeSettings.MAX_FLICK_THRESHOLD_DP,
-            )
-
-            Text(
-                "長押し時間  ${longPressMs.toInt()}ms",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "英数キー長押しで設定を開く判定や、削除キーのリピート開始までの時間",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = longPressMs,
-                onValueChange = { longPressMs = it },
-                onValueChangeFinished = { settings.longPressMs = longPressMs.toInt() },
-                valueRange = ImeSettings.MIN_LONG_PRESS_MS.toFloat()..
-                    ImeSettings.MAX_LONG_PRESS_MS.toFloat(),
-                steps = 15,
             )
 
             Text("スペースキーの動作", style = MaterialTheme.typography.bodyLarge)
@@ -1035,20 +1130,6 @@ private fun JapaneseInputCard() {
                     threeState = it
                     settings.threeStateKeyboard = it
                 },
-            )
-
-            Text(
-                "候補バーの高さ  ${(candidateHeight * 100).toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Slider(
-                value = candidateHeight,
-                onValueChange = { candidateHeight = it },
-                onValueChangeFinished = {
-                    settings.candidateStripHeightScale = candidateHeight
-                },
-                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_HEIGHT_SCALE..
-                    ImeSettings.MAX_CANDIDATE_STRIP_HEIGHT_SCALE,
             )
 
             HorizontalDivider()
@@ -1094,27 +1175,42 @@ private fun JapaneseInputCard() {
     }
 }
 
-/** Fine-grained QWERTY behaviour, Gboard-style. */
+
+/**
+ * Settings that belong to no single plane: key feedback, timing, and the
+ * strip/preview heights. These used to sit in the QWERTY and Japanese
+ * cards, which read as if the click sound only existed on qwerty.
+ */
 @Composable
-private fun QwertyCard() {
+private fun CommonCard() {
     val context = LocalContext.current
     val settings = remember { ImeSettings(context) }
+    var longPressMs by remember { mutableStateOf(settings.longPressMs.toFloat()) }
     var repeatInterval by remember { mutableStateOf(settings.repeatIntervalMs.toFloat()) }
-    var autoCapitalize by remember { mutableStateOf(settings.autoCapitalize) }
-    var numberRow by remember { mutableStateOf(settings.qwertyNumberRow) }
-    var doubleSpacePeriod by remember { mutableStateOf(settings.doubleSpacePeriod) }
-    var longPressHints by remember { mutableStateOf(settings.showQwertyLongPressHints) }
+    var candidateHeight by remember { mutableStateOf(settings.candidateStripHeightScale) }
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
-    var commaPeriodKeys by remember { mutableStateOf(settings.showCommaPeriodKeys) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("QWERTY", style = MaterialTheme.typography.titleMedium)
+            Text("共通", style = MaterialTheme.typography.titleMedium)
+
             Text(
-                "Shiftは1回で次だけ大文字、素早く2回押すとCaps固定、もう1回で解除です",
+                "長押し時間  ${longPressMs.toInt()}ms",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "英数キー長押しで設定を開く判定や、削除キーのリピート開始までの時間",
                 style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = longPressMs,
+                onValueChange = { longPressMs = it },
+                onValueChangeFinished = { settings.longPressMs = longPressMs.toInt() },
+                valueRange = ImeSettings.MIN_LONG_PRESS_MS.toFloat()..
+                    ImeSettings.MAX_LONG_PRESS_MS.toFloat(),
+                steps = 15,
             )
 
             Text(
@@ -1132,6 +1228,79 @@ private fun QwertyCard() {
                 valueRange = ImeSettings.MIN_REPEAT_INTERVAL_MS.toFloat()..
                     ImeSettings.MAX_REPEAT_INTERVAL_MS.toFloat(),
                 steps = 16,
+            )
+
+            Text(
+                "候補バーの高さ  ${(candidateHeight * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Slider(
+                value = candidateHeight,
+                onValueChange = { candidateHeight = it },
+                onValueChangeFinished = {
+                    settings.candidateStripHeightScale = candidateHeight
+                },
+                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_HEIGHT_SCALE..
+                    ImeSettings.MAX_CANDIDATE_STRIP_HEIGHT_SCALE,
+            )
+
+            HorizontalDivider()
+
+            SwitchRow(
+                title = "キー入力音",
+                body = "キーを押したときにクリック音を鳴らします",
+                checked = keySound,
+                onCheckedChange = { keySound = it; settings.keySoundEnabled = it },
+            )
+            if (keySound) {
+                Text(
+                    "入力音の音量  ${(keySoundVolume * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Slider(
+                    value = keySoundVolume,
+                    onValueChange = { keySoundVolume = it },
+                    onValueChangeFinished = { settings.keySoundVolume = keySoundVolume },
+                    valueRange = 0f..1f,
+                )
+            }
+
+            Text(
+                "振動の強さ  ${hapticStrength.toInt()}%",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "0にするとキー振動が止まります",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = hapticStrength,
+                onValueChange = { hapticStrength = it },
+                onValueChangeFinished = { settings.hapticStrength = hapticStrength.toInt() },
+                valueRange = 0f..100f,
+                steps = 19,
+            )
+        }
+    }
+}
+
+/** Fine-grained QWERTY behaviour, Gboard-style. */
+@Composable
+private fun QwertyCard() {
+    val context = LocalContext.current
+    val settings = remember { ImeSettings(context) }
+    var autoCapitalize by remember { mutableStateOf(settings.autoCapitalize) }
+    var numberRow by remember { mutableStateOf(settings.qwertyNumberRow) }
+    var doubleSpacePeriod by remember { mutableStateOf(settings.doubleSpacePeriod) }
+    var longPressHints by remember { mutableStateOf(settings.showQwertyLongPressHints) }
+    var commaPeriodKeys by remember { mutableStateOf(settings.showCommaPeriodKeys) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("QWERTY", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Shiftは1回で次だけ大文字、素早く2回押すとCaps固定、もう1回で解除です",
+                style = MaterialTheme.typography.bodySmall,
             )
 
             SwitchRow(
@@ -1182,42 +1351,6 @@ private fun QwertyCard() {
                 },
             )
 
-            HorizontalDivider()
-
-            SwitchRow(
-                title = "キー入力音",
-                body = "キーを押したときにクリック音を鳴らします",
-                checked = keySound,
-                onCheckedChange = { keySound = it; settings.keySoundEnabled = it },
-            )
-            if (keySound) {
-                Text(
-                    "入力音の音量  ${(keySoundVolume * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Slider(
-                    value = keySoundVolume,
-                    onValueChange = { keySoundVolume = it },
-                    onValueChangeFinished = { settings.keySoundVolume = keySoundVolume },
-                    valueRange = 0f..1f,
-                )
-            }
-
-            Text(
-                "振動の強さ  ${hapticStrength.toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "0にするとキー振動が止まります",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = hapticStrength,
-                onValueChange = { hapticStrength = it },
-                onValueChangeFinished = { settings.hapticStrength = hapticStrength.toInt() },
-                valueRange = 0f..100f,
-                steps = 19,
-            )
         }
     }
 }

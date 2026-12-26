@@ -28,7 +28,7 @@ class InputSettingsTest {
         assertEquals(6, ImeSettings.emojiColumns(1.0f))
         assertEquals(5, ImeSettings.emojiColumns(1.6f))
         // The strip default got thinner; it is the total-height cap's base.
-        assertEquals(0.8f, ImeSettings.DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE)
+        assertEquals(0.75f, ImeSettings.DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE)
     }
 
     @Test

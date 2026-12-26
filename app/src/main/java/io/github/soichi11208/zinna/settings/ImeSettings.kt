@@ -264,17 +264,13 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
-    /** Candidate strip height as a multiple of the key height. */
-    var candidateStripHeightScale: Float
-        get() = coerceCandidateStripHeightScale(
-            prefs.getFloat(KEY_CANDIDATE_HEIGHT, DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE)
-        )
-        set(value) {
-            prefs.edit()
-                .putFloat(KEY_CANDIDATE_HEIGHT, coerceCandidateStripHeightScale(value))
-                .apply()
-            bumpRevision()
-        }
+    /**
+     * Candidate strip height as a multiple of the key height. Fixed at
+     * 75% by design (the slider was removed); any previously stored
+     * value is ignored.
+     */
+    val candidateStripHeightScale: Float
+        get() = DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE
 
     /** Whether mozc learns from conversions (history learning + history suggest). */
     var learningEnabled: Boolean
@@ -731,7 +727,7 @@ class ImeSettings(context: Context) {
         fun coerceLongPressMs(value: Int): Int =
             value.coerceIn(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS)
 
-        const val DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE = 0.8f
+        const val DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE = 0.75f
         const val MIN_CANDIDATE_STRIP_HEIGHT_SCALE = 0.5f
         const val MAX_CANDIDATE_STRIP_HEIGHT_SCALE = 1.6f
         fun coerceCandidateStripHeightScale(value: Float): Float =

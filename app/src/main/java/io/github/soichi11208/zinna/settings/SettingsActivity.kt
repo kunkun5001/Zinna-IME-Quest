@@ -1200,7 +1200,6 @@ private fun CommonCard() {
     val settings = remember { ImeSettings(context) }
     var longPressMs by remember { mutableStateOf(settings.longPressMs.toFloat()) }
     var repeatInterval by remember { mutableStateOf(settings.repeatIntervalMs.toFloat()) }
-    var candidateHeight by remember { mutableStateOf(settings.candidateStripHeightScale) }
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
@@ -1254,25 +1253,6 @@ private fun CommonCard() {
                 valueRange = ImeSettings.MIN_REPEAT_INTERVAL_MS.toFloat()..
                     ImeSettings.MAX_REPEAT_INTERVAL_MS.toFloat(),
                 steps = 16,
-            )
-
-            Text(
-                "候補バーの高さ  ${(candidateHeight * 100).toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "全体の高さには上限があるので、候補バーを高くするとキー側が" +
-                    "その分低くなります",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = candidateHeight,
-                onValueChange = { candidateHeight = it },
-                onValueChangeFinished = {
-                    settings.candidateStripHeightScale = candidateHeight
-                },
-                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_HEIGHT_SCALE..
-                    ImeSettings.MAX_CANDIDATE_STRIP_HEIGHT_SCALE,
             )
 
             HorizontalDivider()

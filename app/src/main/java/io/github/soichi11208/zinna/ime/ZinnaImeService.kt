@@ -15,6 +15,8 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.ScrollView
@@ -47,7 +49,9 @@ import androidx.core.view.doOnAttach
 import androidx.core.view.updatePadding
 import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.keyboard.CandidateStripView
-import io.github.soichi11208.zinna.keyboard.CenteredWidthLayout
+import io.github.soichi11208.zinna.keyboard.FlowLayout
+import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
+import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -92,6 +96,16 @@ class ZinnaImeService : InputMethodService() {
 
     private var keyboardView: FlickKeyboardView? = null
     private var candidateView: CandidateStripView? = null
+
+    /** The spare-column panel beside the keys, when the setting asks for one. */
+    private var sidePanelView: View? = null
+
+    /** Chip grid inside the side panel in CANDIDATES mode; null otherwise. */
+    private var sideCandidateGrid: FlowLayout? = null
+
+    /** Candidates currently on the strip, mirrored into the side panel. */
+    private var currentCandidates: List<MozcSession.Candidate> = emptyList()
+    private var currentFocusedCandidate = -1
     private var layout: KeyboardLayout? = null
     private var theme: KeyboardTheme = KeyboardTheme.Default
 
@@ -473,6 +487,21 @@ class ZinnaImeService : InputMethodService() {
             candidateView?.expanded == true ||
             voiceMinimized
         keyboardView?.visibility = if (hidden) View.GONE else View.VISIBLE
+        refreshSideVisibility()
+    }
+
+    /**
+     * The spare column only exists beside a visible key area: an overlay,
+     * the expanded candidate list, or the minimised bar each take the whole
+     * panel, and the side panel would be left floating beside nothing.
+     * Whether the margin is wide enough at all is the container's call.
+     */
+    private fun refreshSideVisibility() {
+        val show = settings.spareSpaceMode != SpareSpaceMode.NONE &&
+            !overlayOpen &&
+            candidateView?.expanded != true &&
+            !voiceMinimized
+        sidePanelView?.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     /**
@@ -666,13 +695,94 @@ class ZinnaImeService : InputMethodService() {
         layout = loaded
         theme = resolveTheme()
 
-        val root = KeyboardPanelView(this).apply {
-            // The IME window runs edge-to-edge from targetSdk 35, so it extends underneath the
-            // navigation bar and the bottom key row ends up beneath the gesture pill. Padding the
-            // panel lifts the keys clear while its own background keeps covering the strip behind
-            // the bar, so the keyboard still reaches the bottom of the screen.
+        // The panel background: candidate strip and keys sit on it at the
+        // width scale, aligned as the user chose. It is a backdrop only now —
+        // the strip, keys, side panel and overlay are siblings placed by
+        // KeyboardWindowLayout, because key rows move within the whole
+        // window and the spare column lives outside the panel.
+        val panel = KeyboardPanelView(this).apply {
             setBackgroundColor(this@ZinnaImeService.theme.backgroundColor)
             setBackgroundImage(settings.backgroundImage, settings.backgroundOpacity)
+        }
+
+        var windowLayout: KeyboardWindowLayout? = null
+        val candidates = CandidateStripView(this).apply {
+            theme = this@ZinnaImeService.theme
+            hapticStrength = settings.hapticStrength
+            listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
+            micListener = ::onMicButton
+            menuListener = { showToolbarMenu() }
+            voiceCancelListener = { cancelVoiceByUser() }
+            voiceToggleMinimizeListener = { toggleVoiceMinimized() }
+            // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
+            // usable, and there is nothing to type while reading the list anyway.
+            expandedListener = CandidateStripView.OnExpandedChangeListener { open ->
+                updateKeyboardVisibility()
+                windowLayout?.stripExpanded = open
+            }
+        }
+        // A full key-height strip: on a Quest panel the candidates are read at arm's length
+        // through a ray, and the old 0.8 factor made them the smallest text on the keyboard.
+        val stripHeight = (theme.keyHeightDp * settings.candidateStripHeightScale *
+            resources.displayMetrics.density).toInt()
+        collapsedStripHeight = stripHeight
+
+        val keyboard = FlickKeyboardView(this).apply {
+            theme = this@ZinnaImeService.theme
+            layout = loaded
+            guideOverflowTop = stripHeight.toFloat()
+            guideStyle = guideStyleFor(loaded)
+            flickEnabled = settings.inputMode.usesFlick
+            flickThresholdDp = settings.flickThresholdDp
+            longPressMs = settings.longPressMs.toLong()
+            showLongPressHints = settings.showQwertyLongPressHints
+            repeatIntervalMs = settings.repeatIntervalMs.toLong()
+            hapticStrength = settings.hapticStrength
+            // Rows keep the panel's width but place themselves in the window:
+            // FOLLOW rows sit under the strip, the rest stagger on their own.
+            rowContentFraction = settings.keyboardWidthScale
+            rowAlignments = settings.rowAlignments
+            defaultRowAlignment = settings.keyboardAlignment
+            listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
+        }
+
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        overlayView = overlay
+        overlayOpen = false
+
+        val sidePanel = buildSidePanel()
+        sidePanelView = sidePanel
+
+        candidateView = candidates
+        stripContent = StripContent.IDLE_ACTIONS
+        keyboardView = keyboard
+        // A rebuild (settings preview, configuration change) must not unfold
+        // a minimised keyboard: re-apply the kept fold state to the new views.
+        voiceMinimized = settings.voiceMinimized
+        candidates.setVoiceListening(voiceListening, voiceMinimized)
+        updateKeyboardVisibility()
+        builtFromRevision = settings.revision
+        applyLearningSetting()
+        loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
+        refreshSideCandidates()
+        val window = KeyboardWindowLayout(
+            this,
+            settings.keyboardWidthScale,
+            settings.keyboardAlignment,
+            panel,
+            candidates,
+            keyboard,
+            sidePanel,
+            overlay,
+        ).apply {
+            stripHeightPx = stripHeight
+            // The IME window runs edge-to-edge from targetSdk 35, so it extends underneath the
+            // navigation bar and the bottom key row ends up beneath the gesture pill. Padding
+            // lifts the keys clear while the panel background keeps covering the strip behind
+            // the bar, so the keyboard still reaches the bottom of the screen.
             // Start from what we already know, so a rebuild triggered by a settings change is
             // padded before it draws rather than after the next dispatch — which, since the
             // window's insets did not change, may never arrive.
@@ -696,92 +806,10 @@ class ZinnaImeService : InputMethodService() {
             // is corrected rather than persisting for the rest of the session.
             doOnAttach { ViewCompat.requestApplyInsets(it) }
         }
-
-        val candidates = CandidateStripView(this).apply {
-            theme = this@ZinnaImeService.theme
-            hapticStrength = settings.hapticStrength
-            listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
-            micListener = ::onMicButton
-            menuListener = { showToolbarMenu() }
-            voiceCancelListener = { cancelVoiceByUser() }
-            voiceToggleMinimizeListener = { toggleVoiceMinimized() }
-            // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
-            // usable, and there is nothing to type while reading the list anyway.
-            expandedListener = CandidateStripView.OnExpandedChangeListener { open ->
-                updateKeyboardVisibility()
-                (layoutParams as? LinearLayout.LayoutParams)?.let {
-                    it.height =
-                        if (open) LinearLayout.LayoutParams.MATCH_PARENT else collapsedStripHeight
-                    layoutParams = it
-                }
-            }
-        }
-        // A full key-height strip: on a Quest panel the candidates are read at arm's length
-        // through a ray, and the old 0.8 factor made them the smallest text on the keyboard.
-        val stripHeight = (theme.keyHeightDp * settings.candidateStripHeightScale *
-            resources.displayMetrics.density).toInt()
-        collapsedStripHeight = stripHeight
-
-        val keyboard = FlickKeyboardView(this).apply {
-            theme = this@ZinnaImeService.theme
-            layout = loaded
-            guideOverflowTop = stripHeight.toFloat()
-            guideStyle = guideStyleFor(loaded)
-            flickEnabled = settings.inputMode.usesFlick
-            flickThresholdDp = settings.flickThresholdDp
-            longPressMs = settings.longPressMs.toLong()
-            showLongPressHints = settings.showQwertyLongPressHints
-            repeatIntervalMs = settings.repeatIntervalMs.toLong()
-            hapticStrength = settings.hapticStrength
-            listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
-        }
-
-        root.addView(
-            candidates,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, stripHeight),
-        )
-        root.addView(
-            keyboard,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-        val overlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        root.addView(
-            overlay,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-        overlayView = overlay
-        overlayOpen = false
-
-        candidateView = candidates
-        stripContent = StripContent.IDLE_ACTIONS
-        keyboardView = keyboard
-        // A rebuild (settings preview, configuration change) must not unfold
-        // a minimised keyboard: re-apply the kept fold state to the new views.
-        voiceMinimized = settings.voiceMinimized
-        candidates.setVoiceListening(voiceListening, voiceMinimized)
-        updateKeyboardVisibility()
-        builtFromRevision = settings.revision
-        applyLearningSetting()
-        loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
-        // The panel sits at a fraction of the window width, aligned as the
-        // user chose (centred by default), rather than stretched across it.
-        // The candidate strip is inside the panel, so the voice-minimised bar
-        // follows the same width without any special casing.
-        return CenteredWidthLayout(
-            this, settings.keyboardWidthScale, settings.keyboardAlignment,
-        ).apply {
-            addView(root)
-        }
+        windowLayout = window
+        return window
     }
+
 
     /**
      * The Nebia look unless the user has dropped a theme file in.
@@ -1472,14 +1500,15 @@ class ZinnaImeService : InputMethodService() {
             showIdleActions()
         } else {
             stripContent = StripContent.CANDIDATES
-            candidateView?.setCandidates(
-                candidates,
-                if (state.focusedCandidateIndex >= 0) {
-                    state.focusedCandidateIndex + shortcutCandidates.size
-                } else {
-                    -1
-                },
-            )
+            val focused = if (state.focusedCandidateIndex >= 0) {
+                state.focusedCandidateIndex + shortcutCandidates.size
+            } else {
+                -1
+            }
+            candidateView?.setCandidates(candidates, focused)
+            currentCandidates = candidates
+            currentFocusedCandidate = focused
+            refreshSideCandidates()
         }
     }
 
@@ -1584,6 +1613,9 @@ class ZinnaImeService : InputMethodService() {
      */
     private fun showIdleActions() {
         stripContent = StripContent.IDLE_ACTIONS
+        currentCandidates = emptyList()
+        currentFocusedCandidate = -1
+        refreshSideCandidates()
         val view = candidateView ?: return
         val actions = mutableListOf<CandidateStripView.Action>()
         popupEntry?.let { entry ->
@@ -1616,6 +1648,195 @@ class ZinnaImeService : InputMethodService() {
             ) { item.run() }
         }
         view.setActions(actions)
+    }
+
+    // --- Spare column (cursor pad / expanded candidates) ---
+
+    /**
+     * Builds the side panel for the current [SpareSpaceMode]. The container
+     * decides whether the margin beside the panel is wide enough to show
+     * it; this only decides what is in it. NONE still gets an empty view so
+     * the container's child set never changes shape.
+     */
+    private fun buildSidePanel(): View {
+        sideCandidateGrid = null
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(theme.backgroundColor)
+            }
+            // The column is ours: taps between its buttons should not fall
+            // through to whatever is behind the keyboard.
+            isClickable = true
+        }
+        when (settings.spareSpaceMode) {
+            SpareSpaceMode.NONE -> Unit
+            SpareSpaceMode.CURSOR_PAD -> {
+                // 2x2 of large targets: ray aim wants area, not a phone's
+                // cross. ▲▼ on top, ◀▶ below, matching reading order.
+                val rows = listOf(
+                    listOf("▲" to CursorPadDirection.UP, "▼" to CursorPadDirection.DOWN),
+                    listOf("◀" to CursorPadDirection.LEFT, "▶" to CursorPadDirection.RIGHT),
+                )
+                for (row in rows) {
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                    }
+                    for ((glyph, direction) in row) {
+                        rowView.addView(
+                            cursorPadButton(glyph, direction),
+                            LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f,
+                            ).apply {
+                                setMargins(dp(4), dp(4), dp(4), dp(4))
+                            },
+                        )
+                    }
+                    panel.addView(
+                        rowView,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                        ),
+                    )
+                }
+            }
+            SpareSpaceMode.CANDIDATES -> {
+                val grid = FlowLayout(this).apply { rowSpacing = dp(8) }
+                sideCandidateGrid = grid
+                panel.addView(
+                    ScrollView(this).apply {
+                        isVerticalScrollBarEnabled = false
+                        addView(
+                            grid,
+                            ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ),
+                        )
+                    },
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+        }
+        return panel
+    }
+
+    private enum class CursorPadDirection { LEFT, RIGHT, UP, DOWN }
+
+    /**
+     * One cursor-pad button. Fires on press and repeats while held, with
+     * the same hold time and interval as the keyboard's repeatable keys, so
+     * crossing a long line is one hold rather than thirty taps.
+     */
+    private fun cursorPadButton(glyph: String, direction: CursorPadDirection): TextView {
+        val handler = Handler(Looper.getMainLooper())
+        var repeat: Runnable? = null
+        fun stopRepeat() {
+            repeat?.let { handler.removeCallbacks(it) }
+            repeat = null
+        }
+        return TextView(this).apply {
+            text = glyph
+            gravity = Gravity.CENTER
+            contentDescription = when (direction) {
+                CursorPadDirection.LEFT -> "カーソルを左へ"
+                CursorPadDirection.RIGHT -> "カーソルを右へ"
+                CursorPadDirection.UP -> "カーソルを上へ"
+                CursorPadDirection.DOWN -> "カーソルを下へ"
+            }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp + 8f)
+            setTextColor(theme.labelColor)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(theme.keyColor)
+            }
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        view.isPressed = true
+                        moveCursorFromPad(direction)
+                        stopRepeat()
+                        val runnable = object : Runnable {
+                            override fun run() {
+                                moveCursorFromPad(direction)
+                                handler.postDelayed(
+                                    this, settings.repeatIntervalMs.toLong(),
+                                )
+                            }
+                        }
+                        repeat = runnable
+                        handler.postDelayed(runnable, settings.longPressMs.toLong())
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        view.isPressed = false
+                        stopRepeat()
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+    }
+
+    /**
+     * Moves the editor caret from the pad. A composition is settled first:
+     * the pad promises plain caret movement, not mozc segment focus or the
+     * toggle 区切り that ▶ on the keys means.
+     */
+    private fun moveCursorFromPad(direction: CursorPadDirection) {
+        cancelToggleConfirmTimer()
+        if (isComposing) render(session.submit())
+        session.stopKeyToggling()
+        val ic = currentInputConnection ?: return
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return
+        val text = extracted.text?.toString() ?: return
+        val caret = extracted.selectionStart
+        val target = when (direction) {
+            CursorPadDirection.LEFT -> (caret - 1).coerceAtLeast(0)
+            CursorPadDirection.RIGHT -> (caret + 1).coerceAtMost(text.length)
+            CursorPadDirection.UP -> verticalCursorTarget(text, caret, up = true)
+            CursorPadDirection.DOWN -> verticalCursorTarget(text, caret, up = false)
+        }
+        if (target != caret) ic.setSelection(target, target)
+    }
+
+    /**
+     * Mirrors the strip's candidates into the side panel, wrapped over as
+     * many rows as they need — the always-on version of the expanded list.
+     * Rebuilt per render; the side column is narrow and the list short, and
+     * this only runs while the mode is on.
+     */
+    private fun refreshSideCandidates() {
+        val grid = sideCandidateGrid ?: return
+        grid.removeAllViews()
+        if (currentCandidates.isEmpty()) {
+            grid.addView(
+                TextView(this).apply {
+                    text = "候補なし"
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                    setTextColor(theme.candidateTextColor)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                },
+            )
+            return
+        }
+        currentCandidates.forEachIndexed { index, candidate ->
+            grid.addView(
+                overlayChip(
+                    candidate.text,
+                    selected = index == currentFocusedCandidate,
+                    horizontalPaddingDp = 14,
+                    verticalPaddingDp = 10,
+                ) { onCandidateSelected(candidate) },
+            )
+        }
     }
 
     // --- Full-panel overlays (menu / clipboard / phrases) ---
@@ -1677,13 +1898,14 @@ class ZinnaImeService : InputMethodService() {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
             ),
         )
-        (overlay.layoutParams as? LinearLayout.LayoutParams)?.let {
+        overlay.layoutParams?.let {
             if (keyboardHeight != null) it.height = keyboardHeight
             overlay.layoutParams = it
         }
         keyboardView?.visibility = View.GONE
         overlay.visibility = View.VISIBLE
         overlayOpen = true
+        refreshSideVisibility()
     }
 
     private fun closeOverlay() {

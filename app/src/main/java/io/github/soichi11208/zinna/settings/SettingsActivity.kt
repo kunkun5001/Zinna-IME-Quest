@@ -50,6 +50,8 @@ import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
+import io.github.soichi11208.zinna.keyboard.RowAlignment
+import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
@@ -701,6 +703,8 @@ private fun KeyboardCard() {
     var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
     var widthScale by remember { mutableStateOf(settings.keyboardWidthScale) }
     var alignment by remember { mutableStateOf(settings.keyboardAlignment) }
+    var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
+    var rowAlignments by remember { mutableStateOf(settings.rowAlignments) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -872,6 +876,75 @@ private fun KeyboardCard() {
                 selected = alignment,
                 onSelect = { alignment = it; settings.keyboardAlignment = it },
             )
+
+            Text("余りスペース", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "幅を狭めたときに横へ余る列の使い道。余りが狭いとき（幅100%や、" +
+                    "中央寄せで両側とも細いとき）は表示されません。片側に寄せるか" +
+                    "幅を狭めると出ます",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ChoiceButtons(
+                options = listOf(
+                    SpareSpaceMode.NONE to "なし",
+                    SpareSpaceMode.CURSOR_PAD to "カーソルパッド",
+                    SpareSpaceMode.CANDIDATES to "候補の展開表示",
+                ),
+                selected = spareMode,
+                onSelect = { spareMode = it; settings.spareSpaceMode = it },
+            )
+
+            Text("行ごとの寄せ", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "キー行だけを個別に寄せます。候補バーと背景は上の「キーボードの寄せ」" +
+                    "のままです。「全体」はパネルに合わせます。行は表示順で数えるので、" +
+                    "数字行がONのときは数字行が1行目です",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for (rowIndex in 0 until ImeSettings.MAX_ROW_ALIGNMENTS) {
+                Text("${rowIndex + 1}行目", style = MaterialTheme.typography.bodyMedium)
+                CompactChoiceRow(
+                    options = listOf(
+                        RowAlignment.FOLLOW to "全体",
+                        RowAlignment.LEFT to "左",
+                        RowAlignment.CENTER to "中央",
+                        RowAlignment.RIGHT to "右",
+                    ),
+                    selected = rowAlignments[rowIndex],
+                    onSelect = { choice ->
+                        rowAlignments = rowAlignments.toMutableList()
+                            .also { it[rowIndex] = choice }
+                        settings.rowAlignments = rowAlignments
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Mutually exclusive choices side by side, for short labels. */
+@Composable
+private fun <T> CompactChoiceRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for ((option, label) in options) {
+            if (selected == option) {
+                Button(
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.weight(1f),
+                ) { Text(label) }
+            } else {
+                OutlinedButton(
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.weight(1f),
+                ) { Text(label) }
+            }
         }
     }
 }

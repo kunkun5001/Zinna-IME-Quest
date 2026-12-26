@@ -7,6 +7,8 @@ import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
+import io.github.soichi11208.zinna.keyboard.RowAlignment
+import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import java.io.File
 
 /**
@@ -115,6 +117,38 @@ class ImeSettings(context: Context) {
         get() = KeyboardAlignment.of(prefs.getString(KEY_KEYBOARD_ALIGNMENT, null))
         set(value) {
             prefs.edit().putString(KEY_KEYBOARD_ALIGNMENT, value.name).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Per-row placement inside the window, by row index from the top.
+     *
+     * Separate from [keyboardAlignment], which places the panel (candidate
+     * strip and background): a row set to LEFT/CENTER/RIGHT moves on its own
+     * while the strip stays put, and FOLLOW keeps the row under the panel.
+     * Rows are counted as displayed, so the qwerty number row, when on, is
+     * row 1 and shifts the rest down one. Stored as comma-joined names,
+     * always [MAX_ROW_ALIGNMENTS] long; unreadable entries follow.
+     */
+    var rowAlignments: List<RowAlignment>
+        get() = decodeRowAlignments(prefs.getString(KEY_ROW_ALIGNMENTS, null))
+        set(value) {
+            prefs.edit().putString(KEY_ROW_ALIGNMENTS, encodeRowAlignments(value)).apply()
+            bumpRevision()
+        }
+
+    /**
+     * What fills the spare column beside the width-scaled panel.
+     *
+     * Only shown when the larger margin is wide enough to hold it (see
+     * sparePlacement in the keyboard package): at 100% width, or centred
+     * with slivers either side, the choice simply does not appear rather
+     * than squeezing the keys.
+     */
+    var spareSpaceMode: SpareSpaceMode
+        get() = SpareSpaceMode.of(prefs.getString(KEY_SPARE_SPACE_MODE, null))
+        set(value) {
+            prefs.edit().putString(KEY_SPARE_SPACE_MODE, value.name).apply()
             bumpRevision()
         }
 
@@ -536,6 +570,22 @@ class ImeSettings(context: Context) {
         private const val KEY_QWERTY_LONG_PRESS_HINTS = "qwerty_long_press_hints"
         private const val KEY_TEXT_SHORTCUTS = "text_shortcuts"
         private const val KEY_KEYBOARD_ALIGNMENT = "keyboard_alignment"
+        private const val KEY_ROW_ALIGNMENTS = "row_alignments"
+        private const val KEY_SPARE_SPACE_MODE = "spare_space_mode"
+
+        /** Rows the settings screen offers placement for (number row + 4). */
+        const val MAX_ROW_ALIGNMENTS = 5
+
+        /** [value] normalised to [MAX_ROW_ALIGNMENTS] comma-joined names. */
+        fun encodeRowAlignments(value: List<RowAlignment>): String =
+            (value + List(MAX_ROW_ALIGNMENTS) { RowAlignment.FOLLOW })
+                .take(MAX_ROW_ALIGNMENTS).joinToString(",") { it.name }
+
+        /** Stored row placements; anything unreadable or missing follows. */
+        fun decodeRowAlignments(stored: String?): List<RowAlignment> {
+            val names = stored?.split(",") ?: emptyList()
+            return List(MAX_ROW_ALIGNMENTS) { RowAlignment.of(names.getOrNull(it)?.trim()) }
+        }
         private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
         private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
         private const val KEY_VOICE_PROVIDER = "voice_provider"

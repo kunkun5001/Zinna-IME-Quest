@@ -55,6 +55,36 @@ class FlickKeyboardView @JvmOverloads constructor(
         }
 
     /**
+     * Fraction of this view's (the window's) width each key row occupies.
+     *
+     * The view spans the whole IME window so rows can be placed
+     * independently ([rowAlignments]); the row content itself keeps the
+     * panel's width scale, so key sizes do not change when a row moves.
+     */
+    var rowContentFraction: Float = 1f
+        set(value) {
+            field = value
+            refreshPlacement()
+            invalidate()
+        }
+
+    /** Per-row placement, by row index from the top. Missing rows follow. */
+    var rowAlignments: List<RowAlignment> = emptyList()
+        set(value) {
+            field = value
+            refreshPlacement()
+            invalidate()
+        }
+
+    /** Where [RowAlignment.FOLLOW] rows sit: the panel's own alignment. */
+    var defaultRowAlignment: KeyboardAlignment = KeyboardAlignment.CENTER
+        set(value) {
+            field = value
+            refreshPlacement()
+            invalidate()
+        }
+
+    /**
      * Whether flick directions select anything. Off in toggle-only input mode: every press
      * resolves to the centre output however far the pointer travels, and no guide is drawn —
      * the cycle, not the drag, is how the other characters are reached.
@@ -232,13 +262,17 @@ class FlickKeyboardView @JvmOverloads constructor(
         val totalRowWeight = current.rows.sumOf { it.weight.toDouble() }.toFloat()
         val gap = theme.keyGapDp * resources.displayMetrics.density
         val placed = mutableListOf<PlacedKey>()
+        val contentWidth = width * rowContentFraction.coerceIn(0f, 1f)
         var y = 0f
-        for (row in current.rows) {
+        for ((rowIndex, row) in current.rows.withIndex()) {
             val rowHeight = height * (row.weight / totalRowWeight)
             val rowWeight = row.totalWeight
-            var x = width * (row.padStart / rowWeight)
+            val alignment = (rowAlignments.getOrNull(rowIndex) ?: RowAlignment.FOLLOW)
+                .resolve(defaultRowAlignment)
+            var x = rowContentLeft(width.toInt(), rowContentFraction, alignment) +
+                contentWidth * (row.padStart / rowWeight)
             for (key in row.keys) {
-                val keyWidth = width * (key.weight / rowWeight)
+                val keyWidth = contentWidth * (key.weight / rowWeight)
                 val bounds = RectF(x + gap, y + gap, x + keyWidth - gap, y + rowHeight - gap)
                 val hitBounds = key.hitInset?.let { inset ->
                     val edges = inset.applyTo(
@@ -416,7 +450,17 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+            MotionEvent.ACTION_DOWN -> {
+                val index = event.actionIndex
+                // This view spans the window, but the keys may not: a press
+                // that lands on no key (the spare column beside a shifted
+                // row) is not ours, so the side panel underneath gets it.
+                if (!onPointerDown(event.getPointerId(index), event.getX(index), event.getY(index))) {
+                    return false
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 onPointerDown(event.getPointerId(index), event.getX(index), event.getY(index))
             }
@@ -442,7 +486,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         return true
     }
 
-    private fun onPointerDown(pointerId: Int, x: Float, y: Float) {
+    /** True when the press landed on a key and this view owns the gesture. */
+    private fun onPointerDown(pointerId: Int, x: Float, y: Float): Boolean {
         // Nearest centre among the targets containing the point, not first match: a target
         // grown with hitInset overlaps its neighbours, and it should win only the ground it
         // is actually closest to. With no insets the targets never overlap and this is the
@@ -453,7 +498,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 val dx = x - placed.bounds.centerX()
                 val dy = y - placed.bounds.centerY()
                 dx * dx + dy * dy
-            } ?: return
+            } ?: return false
         // A new finger means the previous key is settled; commit it rather than letting a stray
         // move event on the old pointer rewrite it.
         activeTouches.values.forEach { commit(it) }
@@ -498,6 +543,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             scheduleRepeat(key.spec)
         }
         invalidate()
+        return true
     }
 
     private fun onPointerMove(pointerId: Int, x: Float, y: Float) {

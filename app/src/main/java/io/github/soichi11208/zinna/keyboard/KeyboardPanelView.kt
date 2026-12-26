@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import java.io.File
@@ -161,5 +163,259 @@ class CenteredWidthLayout(
         val child = getChildAt(0) ?: return
         val childLeft = alignedChildLeft(width, child.measuredWidth, alignment)
         child.layout(childLeft, 0, childLeft + child.measuredWidth, child.measuredHeight)
+    }
+}
+
+/**
+ * Where one key row sits inside the IME window, independently of where the
+ * panel (candidate strip and background) sits.
+ *
+ * [FOLLOW] keeps the row under the panel, which is the long-standing look.
+ * LEFT/CENTER/RIGHT move just that row: with the width scale below 100% a
+ * row is narrower than the window, so it has somewhere to go, and rows can
+ * stagger instead of marching in one block. At 100% width every choice
+ * lands in the same place, harmlessly.
+ */
+enum class RowAlignment {
+    FOLLOW,
+    LEFT,
+    CENTER,
+    RIGHT;
+
+    /** The concrete side, resolving [FOLLOW] against the panel's alignment. */
+    fun resolve(overall: KeyboardAlignment): KeyboardAlignment = when (this) {
+        FOLLOW -> overall
+        LEFT -> KeyboardAlignment.LEFT
+        CENTER -> KeyboardAlignment.CENTER
+        RIGHT -> KeyboardAlignment.RIGHT
+    }
+
+    companion object {
+        fun of(name: String?): RowAlignment =
+            entries.firstOrNull { it.name == name } ?: FOLLOW
+    }
+}
+
+/** What fills the spare column beside the width-scaled panel. */
+enum class SpareSpaceMode {
+    /** Nothing; the margins stay transparent, as before. */
+    NONE,
+
+    /** Large ◀▶▲▼ buttons for moving the caret. */
+    CURSOR_PAD,
+
+    /** Conversion candidates wrapped over several rows, always on show. */
+    CANDIDATES;
+
+    companion object {
+        fun of(name: String?): SpareSpaceMode =
+            entries.firstOrNull { it.name == name } ?: NONE
+    }
+}
+
+/**
+ * Left edge of a key row [contentFraction] of the window wide, aligned to
+ * [alignment]. Pure arithmetic, like [alignedChildLeft], so row placement
+ * is testable without a view.
+ */
+fun rowContentLeft(
+    containerWidth: Int,
+    contentFraction: Float,
+    alignment: KeyboardAlignment,
+): Int {
+    val contentWidth = (containerWidth * contentFraction.coerceIn(0f, 1f)).toInt()
+    return alignedChildLeft(containerWidth, contentWidth, alignment)
+}
+
+/** The spare column beside the panel: where it starts and how wide it is. */
+data class SparePlacement(val left: Int, val width: Int, val onRight: Boolean)
+
+/**
+ * The larger of the two margins beside a [panelWidth] panel aligned to
+ * [alignment] in a [containerWidth] window, or null when even the larger
+ * margin is narrower than [minWidth] — at 100% width, or centred with only
+ * slivers either side, there is no column worth putting buttons in, and
+ * the caller simply shows nothing rather than squeezing.
+ */
+fun sparePlacement(
+    containerWidth: Int,
+    panelWidth: Int,
+    alignment: KeyboardAlignment,
+    minWidth: Int,
+): SparePlacement? {
+    val panelLeft = alignedChildLeft(containerWidth, panelWidth, alignment)
+    val leftWidth = panelLeft
+    val rightWidth = containerWidth - panelLeft - panelWidth
+    val placement = if (rightWidth >= leftWidth) {
+        SparePlacement(containerWidth - rightWidth, rightWidth, onRight = true)
+    } else {
+        SparePlacement(0, leftWidth, onRight = false)
+    }
+    return placement.takeIf { it.width >= minWidth && it.width > 0 }
+}
+
+/**
+ * The whole IME window: panel background and candidate strip at
+ * [widthFraction] of the window aligned to [alignment], the key rows
+ * spanning the full window width (each row places itself inside that span,
+ * see [RowAlignment]), an optional side panel in the spare column, and the
+ * full-panel overlay over the key area.
+ *
+ * This replaces the old single centred column because rows and the spare
+ * column need the window's full width to move in, while the strip and the
+ * background keep the panel's width and side. The margins stay transparent
+ * and swallow taps, as they did before.
+ */
+@SuppressLint("ViewConstructor")
+class KeyboardWindowLayout(
+    context: Context,
+    private val widthFraction: Float,
+    private val alignment: KeyboardAlignment,
+    private val panel: View,
+    private val strip: View,
+    private val keyboard: View,
+    private val sidePanel: View,
+    private val overlay: View,
+) : ViewGroup(context) {
+
+    /** Collapsed candidate strip height, in pixels. */
+    var stripHeightPx: Int = 0
+
+    /**
+     * The expanded candidate list covers the key area: the strip grows to
+     * the whole panel height instead of the keyboard shrinking under it.
+     */
+    var stripExpanded: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
+    // Measured geometry shared with onLayout.
+    private var panelWidth = 0
+    private var panelLeft = 0
+    private var bodyHeight = 0
+    private var side: SparePlacement? = null
+
+    init {
+        // The flick guide draws above the keyboard, over the candidate strip.
+        clipChildren = false
+        clipToPadding = false
+        // Swallow taps in the transparent margins.
+        isClickable = true
+        // Z-order: background, spare column, strip, keys (guide over strip),
+        // overlay over everything in the panel.
+        addView(panel)
+        addView(sidePanel)
+        addView(strip)
+        addView(keyboard)
+        addView(overlay)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availableWidth = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
+            .coerceAtLeast(1)
+        panelWidth = (availableWidth * widthFraction.coerceIn(0f, 1f)).toInt().coerceAtLeast(1)
+        panelLeft = alignedChildLeft(availableWidth, panelWidth, alignment)
+
+        // Measured even while GONE: the overlay and the expanded strip both
+        // borrow the keyboard's height so the panel does not jump.
+        keyboard.measure(
+            MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        val keyboardHeight = keyboard.measuredHeight
+        val overlayHeight = overlay.layoutParams?.height?.takeIf { it > 0 } ?: keyboardHeight
+        if (overlay.visibility != GONE) {
+            overlay.measure(
+                MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(overlayHeight, MeasureSpec.EXACTLY),
+            )
+        }
+        bodyHeight = when {
+            stripExpanded -> keyboardHeight
+            overlay.visibility != GONE -> overlayHeight
+            keyboard.visibility != GONE -> keyboardHeight
+            else -> 0
+        }
+        val totalHeight = stripHeightPx + bodyHeight
+        strip.measure(
+            MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(
+                if (stripExpanded) totalHeight else stripHeightPx,
+                MeasureSpec.EXACTLY,
+            ),
+        )
+        panel.measure(
+            MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(totalHeight + paddingBottom, MeasureSpec.EXACTLY),
+        )
+        // The spare column only exists beside a visible key area: minimised,
+        // expanded, or overlaid, there is no column to fill.
+        side = if (
+            sidePanel.visibility != GONE && bodyHeight > 0 &&
+            !stripExpanded && overlay.visibility == GONE
+        ) {
+            sparePlacement(
+                availableWidth, panelWidth, alignment,
+                (MIN_SIDE_WIDTH_DP * resources.displayMetrics.density).toInt(),
+            )
+        } else {
+            null
+        }
+        side?.let {
+            sidePanel.measure(
+                MeasureSpec.makeMeasureSpec(it.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(
+            resolveSize(availableWidth + paddingLeft + paddingRight, widthMeasureSpec),
+            resolveSize(totalHeight + paddingTop + paddingBottom, heightMeasureSpec),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val contentLeft = paddingLeft
+        val contentTop = paddingTop
+        val panelX = contentLeft + panelLeft
+        val bodyTop = contentTop + stripHeightPx
+        // The background runs into the bottom inset so the panel reaches the
+        // screen edge while the keys sit clear of the navigation bar.
+        panel.layout(
+            panelX, contentTop,
+            panelX + panel.measuredWidth, contentTop + panel.measuredHeight,
+        )
+        strip.layout(
+            panelX, contentTop,
+            panelX + strip.measuredWidth, contentTop + strip.measuredHeight,
+        )
+        keyboard.layout(
+            contentLeft, bodyTop,
+            contentLeft + keyboard.measuredWidth, bodyTop + keyboard.measuredHeight,
+        )
+        overlay.layout(
+            panelX, bodyTop,
+            panelX + overlay.measuredWidth, bodyTop + overlay.measuredHeight,
+        )
+        val placement = side
+        if (placement == null) {
+            sidePanel.layout(0, 0, 0, 0)
+        } else {
+            sidePanel.layout(
+                contentLeft + placement.left, bodyTop,
+                contentLeft + placement.left + sidePanel.measuredWidth,
+                bodyTop + sidePanel.measuredHeight,
+            )
+        }
+    }
+
+    override fun generateDefaultLayoutParams(): LayoutParams =
+        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+
+    companion object {
+        /** Narrower than this and the spare column is a sliver, not a panel. */
+        const val MIN_SIDE_WIDTH_DP = 120
     }
 }

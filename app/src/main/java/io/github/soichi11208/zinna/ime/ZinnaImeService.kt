@@ -360,7 +360,14 @@ class ZinnaImeService : InputMethodService() {
     private var recognizerProvider: VoiceProvider? = null
     private var voiceListening = false
 
-    /** Whether the keyboard is currently folded away for dictation. */
+    /**
+     * Whether the keyboard is folded away to just the strip.
+     *
+     * A kept state, not a dictation one: once folded it stays folded after
+     * voice input ends and across keyboard close/reopen, until the user
+     * taps expand. Persisted in settings; seeded from there on create and
+     * on every input-view start.
+     */
     private var voiceMinimized = false
     private val voiceStatusHandler = Handler(Looper.getMainLooper())
     private val clearVoiceStatus = Runnable {
@@ -458,25 +465,28 @@ class ZinnaImeService : InputMethodService() {
 
     /**
      * The one place that decides whether the keys are on show: hidden while an
-     * overlay or the expanded candidate list covers them, or while dictation
-     * is minimised; visible otherwise.
+     * overlay or the expanded candidate list covers them, or while the
+     * keyboard is minimised (dictating or not); visible otherwise.
      */
     private fun updateKeyboardVisibility() {
         val hidden = overlayOpen ||
             candidateView?.expanded == true ||
-            (voiceListening && voiceMinimized)
+            voiceMinimized
         keyboardView?.visibility = if (hidden) View.GONE else View.VISIBLE
     }
 
-    /** Folds/unfolds the keyboard mid-dictation and remembers the choice. */
+    /**
+     * Folds/unfolds the keyboard and remembers the choice. Works outside
+     * dictation too: the expand button is the way back from a minimised
+     * bar after voice input has ended.
+     */
     private fun toggleVoiceMinimized() {
-        if (!voiceListening) return
         voiceMinimized = !voiceMinimized
         settings.voiceMinimized = voiceMinimized
         // Saving bumps the settings revision; noting it here keeps the change
         // listener from rebuilding the view in the middle of dictation.
         builtFromRevision = settings.revision
-        candidateView?.setVoiceListening(true, voiceMinimized)
+        candidateView?.setVoiceListening(voiceListening, voiceMinimized)
         updateKeyboardVisibility()
     }
 
@@ -606,6 +616,7 @@ class ZinnaImeService : InputMethodService() {
         super.onCreate()
         repository = LayoutRepository(this)
         settings = ImeSettings(this)
+        voiceMinimized = settings.voiceMinimized
         session = MozcSession(this)
         instance = WeakReference(this)
         settings.addChangeListener(settingsChangeListener)
@@ -753,6 +764,11 @@ class ZinnaImeService : InputMethodService() {
         candidateView = candidates
         stripContent = StripContent.IDLE_ACTIONS
         keyboardView = keyboard
+        // A rebuild (settings preview, configuration change) must not unfold
+        // a minimised keyboard: re-apply the kept fold state to the new views.
+        voiceMinimized = settings.voiceMinimized
+        candidates.setVoiceListening(voiceListening, voiceMinimized)
+        updateKeyboardVisibility()
         builtFromRevision = settings.revision
         applyLearningSetting()
         loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
@@ -809,6 +825,12 @@ class ZinnaImeService : InputMethodService() {
         }
         armPendingPopup()
         closeOverlay()
+        // Reopening the keyboard keeps the minimised state until expand is
+        // tapped; closeOverlay already re-applied visibility, but the strip
+        // also needs its expand button back on show.
+        voiceMinimized = settings.voiceMinimized
+        candidateView?.setVoiceListening(voiceListening, voiceMinimized)
+        updateKeyboardVisibility()
         showIdleActions()
     }
 
@@ -1630,7 +1652,10 @@ class ZinnaImeService : InputMethodService() {
      */
     private fun showOverlay(title: String, headerExtra: TextView?, content: View) {
         val overlay = overlayView ?: return
+        // While minimised the keyboard has no height to lend; four strip
+        // heights keeps the panel usable instead of wrapping to the header.
         val keyboardHeight = keyboardView?.height?.takeIf { it > 0 }
+            ?: (collapsedStripHeight * 4).takeIf { it > 0 }
         overlay.removeAllViews()
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

@@ -392,12 +392,13 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * Whether voice input folds the keyboard away while listening.
+     * Whether the keyboard is folded away to just the strip.
      *
-     * Gboard's logic: dictation starts with the keyboard up, the user can fold it
-     * away (or bring it back) mid-dictation, and the choice is remembered for the
-     * next session. So this is the remembered state, not a fixed preference —
-     * the voice bar's expand/collapse button writes it.
+     * Gboard's logic, extended: dictation starts with the keyboard up unless
+     * the user folded it away last time, and once folded it stays folded —
+     * after voice input ends and across keyboard close/reopen — until the
+     * expand button is tapped. So this is the remembered state, not a fixed
+     * preference; the voice bar's expand/collapse button writes it.
      */
     var voiceMinimized: Boolean
         get() = prefs.getBoolean(KEY_VOICE_MINIMIZED, false)

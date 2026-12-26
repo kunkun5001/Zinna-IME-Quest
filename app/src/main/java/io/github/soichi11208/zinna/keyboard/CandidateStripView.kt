@@ -65,6 +65,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             applyTheme(voiceLabel)
             applyTheme(voiceCancelButton)
             applyTheme(voiceExpandButton)
+            applyVoiceButtonStyle()
             waveformView.barColor = value.keyPressedColor
             applyMicState()
             invalidate()
@@ -102,24 +103,49 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     var voiceToggleMinimizeListener: (() -> Unit)? = null
 
     /**
-     * Shows the voice bar controls (waveform, cancel, fold/unfold) while listening.
+     * Shows the voice bar controls (waveform, cancel, fold/unfold).
      *
      * The mic button itself becomes stop-and-commit; cancel discards, and the
      * fold button swaps between the minimised bar and the full keyboard, the
-     * way Gboard's dictation does. [minimized] only picks the fold glyph.
+     * way Gboard's dictation does. Minimised is a kept state, not a dictation
+     * one: the fold button stays on show after listening ends (and across
+     * keyboard close/reopen) until the user expands again, so it is visible
+     * whenever [listening] or [minimized]. Waveform and cancel are
+     * listening-only.
      */
     fun setVoiceListening(listening: Boolean, minimized: Boolean) {
-        voiceControls.visibility = if (listening) VISIBLE else GONE
+        voiceControls.visibility = if (listening || minimized) VISIBLE else GONE
+        voiceCancelButton.visibility = if (listening) VISIBLE else GONE
         waveformView.visibility = if (listening) VISIBLE else GONE
-        voiceExpandButton.text = if (minimized) "⌃" else "⌄"
+        voiceExpandButton.text = if (minimized) "⌃ 展開" else "⌄ 最小化"
         voiceExpandButton.contentDescription =
             if (minimized) "キーボードを展開" else "キーボードを最小化"
         waveformView.setAnimating(listening)
         val density = resources.displayMetrics.density
         (voiceLabel.layoutParams as? LayoutParams)?.let {
-            // Make room for the waveform and the two extra buttons on the right.
-            it.rightMargin = ((64 + if (listening) 52 + 96 else 0) * density).toInt()
+            // Make room for the waveform and the extra buttons on the right:
+            // mic 64, fold pill 124, plus cancel 60 and waveform 52 while
+            // listening.
+            it.rightMargin =
+                ((64 + if (listening) 52 + 60 + 124 else if (minimized) 124 else 0) *
+                    density).toInt()
             voiceLabel.layoutParams = it
+        }
+    }
+
+    /**
+     * The fold and cancel buttons wear the mic button's clothes: a rounded
+     * pill in the (opacity-adjusted) key colour, so they read as buttons at
+     * ray distance instead of bare glyphs.
+     */
+    private fun applyVoiceButtonStyle() {
+        val density = resources.displayMetrics.density
+        for (button in listOf(voiceExpandButton, voiceCancelButton)) {
+            button.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 999f * density
+                setColor(theme.keyColor)
+            }
         }
     }
 
@@ -260,11 +286,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         setOnClickListener { vibrate(); voiceCancelListener?.invoke() }
     }
 
-    /** Fold/unfold button on the voice bar. */
+    /** Fold/unfold button on the voice bar; labelled, pill-shaped, mic-sized. */
     private val voiceExpandButton = TextView(context).apply {
         gravity = Gravity.CENTER
         isSingleLine = true
-        text = "⌄"
+        text = "⌄ 最小化"
         contentDescription = "キーボードを最小化"
         setOnClickListener { vibrate(); voiceToggleMinimizeListener?.invoke() }
     }
@@ -306,13 +332,21 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             },
         )
         val density = resources.displayMetrics.density
+        // Pill buttons at mic-button scale: the bare 48dp glyphs were too
+        // small to hit reliably with the ray.
         voiceControls.addView(
             voiceCancelButton,
-            LinearLayout.LayoutParams((48 * density).toInt(), LayoutParams.MATCH_PARENT),
+            LinearLayout.LayoutParams((52 * density).toInt(), (52 * density).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                rightMargin = (8 * density).toInt()
+            },
         )
         voiceControls.addView(
             voiceExpandButton,
-            LinearLayout.LayoutParams((48 * density).toInt(), LayoutParams.MATCH_PARENT),
+            LinearLayout.LayoutParams((116 * density).toInt(), (52 * density).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                rightMargin = (8 * density).toInt()
+            },
         )
         addView(
             voiceControls,
@@ -325,7 +359,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             waveformView,
             LayoutParams((52 * density).toInt(), LayoutParams.MATCH_PARENT).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                rightMargin = micWidth + (96 * density).toInt()
+                rightMargin = micWidth + (184 * density).toInt()
             },
         )
         applyTheme(micButton)
@@ -333,6 +367,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         applyTheme(voiceLabel)
         applyTheme(voiceCancelButton)
         applyTheme(voiceExpandButton)
+        applyVoiceButtonStyle()
         waveformView.barColor = theme.keyPressedColor
         applyMicState()
     }

@@ -1617,16 +1617,32 @@ class ZinnaImeService : InputMethodService() {
         currentFocusedCandidate = -1
         refreshSideCandidates()
         val view = candidateView ?: return
-        val actions = mutableListOf<CandidateStripView.Action>()
+        // A just-copied clipping takes the whole strip as one big centred
+        // paste button — toolbar gone, preview at its left — until it
+        // expires or is pasted, when the toolbar comes back. It used to be
+        // a chip shoving the toolbar aside, which was easy to miss and
+        // cramped everything else.
         popupEntry?.let { entry ->
-            val label = when (entry) {
-                is ClipboardHistory.Entry.Text -> "貼り付け: " + chipLabel(entry.text)
-                is ClipboardHistory.Entry.Image -> "画像を貼り付け"
+            when (entry) {
+                is ClipboardHistory.Entry.Text -> view.showPastePopup(
+                    previewText = chipLabel(entry.text),
+                    thumbnail = null,
+                    contentDescription = "貼り付け: " + chipLabel(entry.text),
+                ) { pasteEntry(entry) }
+                is ClipboardHistory.Entry.Image -> view.showPastePopup(
+                    previewText = null,
+                    thumbnail = runCatching {
+                        contentResolver.loadThumbnail(
+                            entry.uri, android.util.Size(256, 256), null,
+                        )
+                    }.getOrNull(),
+                    contentDescription = "画像を貼り付け",
+                ) { pasteEntry(entry) }
             }
-            actions += CandidateStripView.Action(label, R.drawable.ic_clipboard) {
-                pasteEntry(entry)
-            }
+            return
         }
+        view.hidePastePopup()
+        val actions = mutableListOf<CandidateStripView.Action>()
         // Secret mode must be visible even when its toggle is not on the toolbar —
         // learning being silently off is exactly the state that needs announcing.
         // Tapping the notice turns it off. Skipped when the toggle itself is already
@@ -2412,8 +2428,8 @@ class ZinnaImeService : InputMethodService() {
         private const val UNDO_LABEL = "元に戻す"
         private const val BACK_LABEL = "✕"
 
-        /** How much of a clipping fits on a chip before it stops being readable. */
-        private const val CLIP_LABEL_LIMIT = 24
+        /** How much of a clipping the paste popup previews before it stops being readable. */
+        private const val CLIP_LABEL_LIMIT = 60
 
         /**
          * How much text to the left mozc is given. It only takes the last connective token out of

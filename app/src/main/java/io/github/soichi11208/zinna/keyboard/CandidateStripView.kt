@@ -3,6 +3,7 @@ package io.github.soichi11208.zinna.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
@@ -18,6 +19,7 @@ import android.os.VibratorManager
 import android.text.TextUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -62,6 +64,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             }
             applyTheme(micButton)
             applyTheme(menuButton)
+            applyMenuButtonStyle()
+            refreshChipBackgrounds()
+            applyPastePopupStyle()
             applyTheme(voiceLabel)
             applyTheme(voiceCancelButton)
             applyTheme(voiceExpandButton)
@@ -178,13 +183,158 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     fun setVoiceStatus(text: String?) {
         if (text == null) {
             voiceLabel.visibility = GONE
-            oneLine.visibility = if (expanded) GONE else VISIBLE
-            wrapped.visibility = if (expanded) VISIBLE else GONE
+            if (pastePopupActive) {
+                pastePopup.visibility = VISIBLE
+                oneLine.visibility = GONE
+                wrapped.visibility = GONE
+            } else {
+                oneLine.visibility = if (expanded) GONE else VISIBLE
+                wrapped.visibility = if (expanded) VISIBLE else GONE
+            }
         } else {
             voiceLabel.text = text
             voiceLabel.visibility = VISIBLE
+            pastePopup.visibility = GONE
             oneLine.visibility = GONE
             wrapped.visibility = GONE
+        }
+    }
+
+    /**
+     * Whether the strip is showing toolbar actions (key-faced chips) rather
+     * than candidates (plain chips). Chips are recycled between the two, so
+     * the background each one wears is decided from this, not from the chip.
+     */
+    private var showingActions = false
+
+    /** Key-faced background for toolbar chips: key colour, key corner radius. */
+    private fun toolbarChipBackground(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = theme.keyCornerRadiusDp * resources.displayMetrics.density
+        // theme.keyColor already carries the key-opacity setting, so the
+        // toolbar faces fade with the keys over a background image.
+        setColor(theme.keyColor)
+    }
+
+    private fun refreshChipBackgrounds() {
+        if (!showingActions) return
+        for (i in 0 until container.childCount) {
+            container.getChildAt(i).background = toolbarChipBackground()
+        }
+    }
+
+    /** The ☰ button wears the same key face as the toolbar chips. */
+    private fun applyMenuButtonStyle() {
+        menuButton.background = toolbarChipBackground()
+    }
+
+    // --- Paste popup ---
+
+    private var pastePopupActive = false
+    private var pastePopupAction: (() -> Unit)? = null
+
+    /** Preview box at the popup's left: a thumbnail, or the text's head. */
+    private val pastePreviewImage = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        visibility = GONE
+    }
+    private val pastePreviewText = TextView(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = GONE
+    }
+    private val pastePopupLabel = TextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        text = "貼り付け"
+    }
+
+    /**
+     * The just-copied clipping as one big centred button, replacing the
+     * toolbar outright rather than shoving it aside: copy-then-paste is a
+     * single obvious target, and the toolbar comes back when the popup
+     * expires. The preview sits at the button's left, where an icon would.
+     */
+    private val pastePopup = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = GONE
+        isClickable = true
+        setOnClickListener {
+            vibrate()
+            pastePopupAction?.invoke()
+        }
+    }
+
+    private fun applyPastePopupStyle() {
+        val density = resources.displayMetrics.density
+        pastePopup.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = theme.keyCornerRadiusDp * density
+            setColor(theme.keyPressedColor)
+        }
+        pastePopupLabel.setTextColor(theme.candidateTextColor)
+        pastePopupLabel.setTextSize(
+            TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp + 4f,
+        )
+        pastePreviewText.setTextColor(theme.candidateTextColor)
+        pastePreviewText.setTextSize(
+            TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp - 2f,
+        )
+        val previewBackground = {
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = theme.keyCornerRadiusDp * density * 0.7f
+                setColor(theme.backgroundColor)
+            }
+        }
+        pastePreviewImage.background = previewBackground()
+        pastePreviewText.background = previewBackground()
+    }
+
+    /**
+     * Shows the big paste button over the toolbar. [thumbnail] for an image
+     * clipping, [previewText] (the head of the text) for a text one; either
+     * may be null, in which case the button is label-only.
+     */
+    fun showPastePopup(
+        previewText: String?,
+        thumbnail: Bitmap?,
+        contentDescription: String,
+        onPaste: () -> Unit,
+    ) {
+        pastePopupActive = true
+        pastePopupAction = onPaste
+        pastePopup.contentDescription = contentDescription
+        if (thumbnail != null) {
+            pastePreviewImage.setImageBitmap(thumbnail)
+            pastePreviewImage.visibility = VISIBLE
+            pastePreviewText.visibility = GONE
+        } else if (!previewText.isNullOrEmpty()) {
+            pastePreviewText.text = previewText
+            pastePreviewText.visibility = VISIBLE
+            pastePreviewImage.visibility = GONE
+        } else {
+            pastePreviewImage.visibility = GONE
+            pastePreviewText.visibility = GONE
+        }
+        if (voiceLabel.visibility != VISIBLE) {
+            pastePopup.visibility = VISIBLE
+            oneLine.visibility = GONE
+            wrapped.visibility = GONE
+        }
+    }
+
+    /** Takes the paste button down and gives the strip back to the toolbar. */
+    fun hidePastePopup() {
+        if (!pastePopupActive) return
+        pastePopupActive = false
+        pastePopupAction = null
+        pastePopup.visibility = GONE
+        if (voiceLabel.visibility != VISIBLE) {
+            oneLine.visibility = if (expanded) GONE else VISIBLE
+            wrapped.visibility = if (expanded) VISIBLE else GONE
         }
     }
 
@@ -329,6 +479,52 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             menuButton,
             LayoutParams(menuWidth, LayoutParams.MATCH_PARENT).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setMargins(
+                    (8 * resources.displayMetrics.density).toInt(),
+                    (8 * resources.displayMetrics.density).toInt(),
+                    0,
+                    (8 * resources.displayMetrics.density).toInt(),
+                )
+            },
+        )
+        // Big centred paste button between the menu and mic fixtures. The
+        // preview box is square-ish and tall; the label takes the rest.
+        val popupDensity = resources.displayMetrics.density
+        pastePopup.setPadding(
+            (12 * popupDensity).toInt(), (8 * popupDensity).toInt(),
+            (24 * popupDensity).toInt(), (8 * popupDensity).toInt(),
+        )
+        pastePreviewText.setPadding(
+            (12 * popupDensity).toInt(), (6 * popupDensity).toInt(),
+            (12 * popupDensity).toInt(), (6 * popupDensity).toInt(),
+        )
+        pastePopup.addView(
+            pastePreviewImage,
+            LinearLayout.LayoutParams(
+                (72 * popupDensity).toInt(), LinearLayout.LayoutParams.MATCH_PARENT,
+            ).apply { rightMargin = (16 * popupDensity).toInt() },
+        )
+        pastePopup.addView(
+            pastePreviewText,
+            LinearLayout.LayoutParams(
+                (180 * popupDensity).toInt(), LinearLayout.LayoutParams.MATCH_PARENT,
+            ).apply { rightMargin = (16 * popupDensity).toInt() },
+        )
+        pastePopup.addView(
+            pastePopupLabel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            pastePopup,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.CENTER
+                leftMargin = menuWidth
+                rightMargin = micWidth
+                topMargin = (6 * popupDensity).toInt()
+                bottomMargin = (6 * popupDensity).toInt()
             },
         )
         val density = resources.displayMetrics.density
@@ -364,6 +560,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         )
         applyTheme(micButton)
         applyTheme(menuButton)
+        applyMenuButtonStyle()
+        applyPastePopupStyle()
         applyTheme(voiceLabel)
         applyTheme(voiceCancelButton)
         applyTheme(voiceExpandButton)
@@ -384,6 +582,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * invalidate unconditionally, so assigning the same value still costs a layout pass.
      */
     fun setCandidates(candidates: List<MozcSession.Candidate>, focusedIndex: Int) {
+        hidePastePopup()
+        showingActions = false
+        row.gravity = Gravity.CENTER_VERTICAL
         detachTrailing()
         while (container.childCount > candidates.size) {
             container.removeViewAt(container.childCount - 1)
@@ -408,6 +609,14 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 view.setTag(R.id.chip_icon, 0)
                 view.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
             }
+            // ...and their key face and spacing. Candidates stay plain; only
+            // the focused one is highlighted, below.
+            view.background = null
+            view.minWidth = 0
+            (view.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.setMargins(0, 0, 0, 0)
+                view.layoutParams = it
+            }
         }
 
         if (focusedChild != focusedIndex) {
@@ -426,6 +635,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * differs, so the click path can tell an action from a candidate.
      */
     fun setActions(actions: List<Action>) {
+        showingActions = true
+        // Centred as a group with air between the faces: icon-only chips
+        // packed edge to edge read as one smear at ray distance.
+        row.gravity = Gravity.CENTER
         detachTrailing()
         while (container.childCount > actions.size) {
             container.removeViewAt(container.childCount - 1)
@@ -448,6 +661,18 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             if (view.getTag(R.id.chip_icon) != action.iconRes) {
                 view.setTag(R.id.chip_icon, action.iconRes)
                 view.setCompoundDrawablesRelativeWithIntrinsicBounds(action.iconRes, 0, 0, 0)
+            }
+            // A key face of its own — key colour (opacity included), key
+            // corner radius — with margins so the icons breathe.
+            view.background = toolbarChipBackground()
+            val density = resources.displayMetrics.density
+            view.minWidth = (72 * density).toInt()
+            (view.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.setMargins(
+                    (6 * density).toInt(), (8 * density).toInt(),
+                    (6 * density).toInt(), (8 * density).toInt(),
+                )
+                view.layoutParams = it
             }
         }
 

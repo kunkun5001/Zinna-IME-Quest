@@ -38,15 +38,16 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
 /**
  * A chip that draws its own icon.
  *
- * The icon used to ride in [android.view.View.foreground] with CENTER
- * gravity, which centred it on paper — but on the Quest panel the
- * foreground drawable simply never appeared: key faces and the round mic
- * background showed with nothing inside them, while glyph labels next to
- * them rendered fine. Compound drawables do render, but TextView parks a
- * lone one beside the (empty) text instead of centring it. So the icon is
- * drawn here, in [onDraw], where its position is ours: centred alone when
- * there is no label, and centred as an icon-plus-label group otherwise
- * (the text is shifted by half the icon slot to make room).
+ * Two earlier routes failed on the Quest panel, both verified on device:
+ * the icon in [android.view.View.foreground] never appeared, and drawing
+ * the vector drawable directly in [onDraw] did not appear either — key
+ * faces and the round mic background showed with nothing inside them,
+ * while glyph labels and compound-drawable icons rendered fine. So the
+ * vector is rasterised into a [Bitmap] on a software canvas up front
+ * (bitmaps demonstrably render here: clipboard thumbnails, the user's
+ * background image) and the bitmap is drawn in [onDraw], centred alone
+ * when there is no label and centred as an icon-plus-label group
+ * otherwise (the text is shifted by half the icon slot to make room).
  */
 @SuppressLint("ViewConstructor")
 class IconChipTextView(context: Context) : TextView(context) {
@@ -56,29 +57,57 @@ class IconChipTextView(context: Context) : TextView(context) {
         set(value) {
             if (field == value) return
             field = value
-            icon = if (value == 0) null else
-                ContextCompat.getDrawable(context, value)?.mutate()?.also {
-                    it.setTint(iconTint)
-                }
-            invalidate()
+            rebuildIcon()
         }
 
-    private var icon: android.graphics.drawable.Drawable? = null
+    private var iconBitmap: Bitmap? = null
 
-    /** Tint applied to the (white) icon artwork. */
+    /** Tint applied to the (white) icon artwork; baked into the bitmap. */
     var iconTint: Int = 0xFFFFFFFF.toInt()
         set(value) {
+            if (field == value) return
             field = value
-            icon?.setTint(value)
-            invalidate()
+            rebuildIcon()
         }
 
     /** Icon edge length in dp. */
     var iconSizeDp: Float = 28f
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuildIcon()
+        }
+
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    /**
+     * Rasterises the current icon resource at twice its display size.
+     * The tint is forced fully opaque: the artwork ships white and the
+     * tint colour is the only colour decision, so a translucent tint
+     * value must not be able to wash the icon out entirely.
+     */
+    private fun rebuildIcon() {
+        iconBitmap = null
+        val res = iconRes
+        if (res != 0) {
+            val drawable = ContextCompat.getDrawable(context, res)?.mutate()
+            if (drawable != null) {
+                val density = resources.displayMetrics.density
+                val size = (iconSizeDp * density * 2).toInt().coerceAtLeast(1)
+                drawable.setTint(iconTint or 0xFF000000.toInt())
+                drawable.alpha = 255
+                drawable.setBounds(0, 0, size, size)
+                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                drawable.draw(Canvas(bitmap))
+                iconBitmap = bitmap
+            }
+        }
+        invalidate()
+    }
 
     override fun onDraw(canvas: Canvas) {
-        val drawable = icon
-        if (drawable == null) {
+        val bitmap = iconBitmap
+        if (bitmap == null) {
             super.onDraw(canvas)
             return
         }
@@ -87,25 +116,31 @@ class IconChipTextView(context: Context) : TextView(context) {
         val label = text?.toString().orEmpty()
         if (label.isEmpty()) {
             super.onDraw(canvas)
-            val left = (width - size) / 2
-            val top = (height - size) / 2
-            drawable.setBounds(left, top, left + size, top + size)
-            drawable.draw(canvas)
+            val left = (width - size) / 2f
+            val top = (height - size) / 2f
+            canvas.drawBitmap(
+                bitmap, null,
+                android.graphics.RectF(left, top, left + size, top + size),
+                iconPaint,
+            )
             return
         }
         val gap = (8 * density).toInt()
         val textWidth = paint.measureText(label)
         val groupWidth = size + gap + textWidth
-        val iconLeft = ((width - groupWidth) / 2f).toInt()
-        val iconTop = (height - size) / 2
+        val iconLeft = (width - groupWidth) / 2f
+        val iconTop = (height - size) / 2f
         // TextView centres the label in the whole view; shift it right by
         // half the icon slot so icon+label centre as one group.
         canvas.save()
         canvas.translate((size + gap) / 2f, 0f)
         super.onDraw(canvas)
         canvas.restore()
-        drawable.setBounds(iconLeft, iconTop, iconLeft + size, iconTop + size)
-        drawable.draw(canvas)
+        canvas.drawBitmap(
+            bitmap, null,
+            android.graphics.RectF(iconLeft, iconTop, iconLeft + size, iconTop + size),
+            iconPaint,
+        )
     }
 }
 

@@ -3,6 +3,7 @@ package io.github.soichi11208.zinna.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
@@ -71,11 +72,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     }
 
     private fun applyMicState() {
-        micButton.text = if (micListening) "停止" else "音声"
-        if (micListening) {
-            micButton.setBackgroundColor(theme.keyPressedColor)
-        } else {
-            micButton.background = null
+        micButton.contentDescription = if (micListening) "音声入力を停止" else "音声入力"
+        micButton.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (micListening) theme.keyPressedColor else theme.keyColor)
         }
     }
 
@@ -161,6 +161,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         isSingleLine = true
         contentDescription = "音声入力"
         setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
+        compoundDrawablePadding = 0
         setOnClickListener { clicked ->
             if (theme.hapticFeedback) {
                 clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -178,7 +179,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     }
 
     init {
-        val micWidth = (84 * resources.displayMetrics.density).toInt()
+        val micWidth = (64 * resources.displayMetrics.density).toInt()
         // Transparent so the panel behind — colour or the user's background image — shows through.
         addView(oneLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wrapped, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -192,8 +193,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         )
         addView(
             micButton,
-            LayoutParams(micWidth, LayoutParams.MATCH_PARENT).apply {
+            LayoutParams(micWidth, micWidth).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = (8 * resources.displayMetrics.density).toInt()
             },
         )
         applyTheme(micButton)

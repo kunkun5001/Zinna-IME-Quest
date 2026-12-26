@@ -69,6 +69,39 @@ class ImeSettings(context: Context) {
         }
 
     /**
+     * How opaque the candidate / voice strip's background band is.
+     *
+     * Independent of [keyOpacity] on purpose: keys can go fully
+     * transparent over a background image while the strip keeps a
+     * surface of its own for candidates and the voice bar, or the
+     * other way round. Only the band follows this — toolbar chips
+     * keep wearing key faces, so they still fade with the keys.
+     */
+    var candidateStripOpacity: Float
+        get() = coerceCandidateStripOpacity(
+            prefs.getFloat(KEY_CANDIDATE_STRIP_OPACITY, DEFAULT_CANDIDATE_STRIP_OPACITY)
+        )
+        set(value) {
+            prefs.edit()
+                .putFloat(KEY_CANDIDATE_STRIP_OPACITY, coerceCandidateStripOpacity(value))
+                .apply()
+            bumpRevision()
+        }
+
+    /**
+     * Hover / tap animation on the keys (ray highlight, press
+     * shrink, tap pulse). On by default: at ray distance, with key
+     * faces possibly transparent, it is the only sign a press
+     * landed. Off restores the plain pressed-colour change.
+     */
+    var keyAnimationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KEY_ANIMATION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_KEY_ANIMATION, value).apply()
+            bumpRevision()
+        }
+
+    /**
      * Where the keyboard panel sits: parked left/right at a fixed width, or
      * full width. Replaces the old width-scale slider + alignment pair;
      * installs that only have those migrate via [KeyboardPlacement.migrate],
@@ -669,6 +702,8 @@ class ImeSettings(context: Context) {
         private const val KEY_PURE_BLACK = "pure_black"
         private const val KEY_BACKGROUND_OPACITY = "background_opacity"
         private const val KEY_KEY_OPACITY = "key_opacity"
+        private const val KEY_CANDIDATE_STRIP_OPACITY = "candidate_strip_opacity"
+        private const val KEY_KEY_ANIMATION = "key_animation_enabled"
         private const val KEY_REVISION = "revision"
         const val BACKGROUND_DIR = "backgrounds"
         private const val BACKGROUND_FILE = "keyboard_background"
@@ -796,6 +831,19 @@ class ImeSettings(context: Context) {
         /** Clamps a stored or slider-supplied key opacity into the supported range. */
         fun coerceKeyOpacity(value: Float): Float =
             value.coerceIn(MIN_KEY_OPACITY, MAX_KEY_OPACITY)
+
+        /**
+         * Default matches the band alpha the old key-opacity-following
+         * rule produced at the default key opacity (0.85), so the
+         * strip looks unchanged until the slider is touched.
+         */
+        const val DEFAULT_CANDIDATE_STRIP_OPACITY = 0.85f
+        const val MIN_CANDIDATE_STRIP_OPACITY = 0f
+        const val MAX_CANDIDATE_STRIP_OPACITY = 1.0f
+
+        /** Clamps a stored or slider-supplied strip opacity into the supported range. */
+        fun coerceCandidateStripOpacity(value: Float): Float =
+            value.coerceIn(MIN_CANDIDATE_STRIP_OPACITY, MAX_CANDIDATE_STRIP_OPACITY)
         /**
          * Fixed multiplier on the theme's key height. This was the old
          * height slider's maximum: past it Quest clips the IME window, and

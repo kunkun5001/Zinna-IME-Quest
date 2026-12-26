@@ -85,6 +85,7 @@ import io.github.soichi11208.zinna.settings.UserDictionaryActivity
 import io.github.soichi11208.zinna.settings.matchingTextShortcuts
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
+import io.github.soichi11208.zinna.theme.withFullAlpha
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.KeyEvent
 import java.lang.ref.WeakReference
@@ -770,6 +771,7 @@ class ZinnaImeService : InputMethodService() {
         var windowLayout: KeyboardWindowLayout? = null
         val candidates = CandidateStripView(this).apply {
             theme = this@ZinnaImeService.theme
+            stripOpacity = settings.candidateStripOpacity
             hapticStrength = settings.hapticStrength
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
@@ -810,7 +812,11 @@ class ZinnaImeService : InputMethodService() {
         val preview = InputFieldView(this).apply {
             setTextColor(this@ZinnaImeService.theme.candidateTextColor)
             setHintTextColor(this@ZinnaImeService.theme.candidateTextColor)
-            cursorColor = this@ZinnaImeService.theme.keyPressedColor
+            // Caret/selection are readouts: full alpha, never
+            // faded by the key-opacity setting.
+            cursorColor = this@ZinnaImeService.theme.keyPressedColor.withFullAlpha()
+            selectionColor = this@ZinnaImeService.theme.keyPressedColor.withFullAlpha()
+            onSelectOffsets = { start, end -> onInputFieldSelect(start, end) }
             setTextSize(
                 TypedValue.COMPLEX_UNIT_SP,
                 this@ZinnaImeService.theme.labelSizeSp + 2f,
@@ -850,6 +856,9 @@ class ZinnaImeService : InputMethodService() {
             guideOverflowTop = stripHeight.toFloat()
             guideStyle = guideStyleFor(loaded)
             flickEnabled = settings.inputMode.usesFlick
+            toggleEnabled = settings.inputMode.usesToggle
+            toggleConfirmDelayMs = settings.toggleConfirmDelayMs.toLong()
+            keyAnimationsEnabled = settings.keyAnimationEnabled
             flickThresholdDp = settings.flickThresholdDp
             longPressMs = settings.longPressMs.toLong()
             showLongPressHints = settings.showQwertyLongPressHints
@@ -1585,6 +1594,78 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
+     * Tap / drag in the independent input field: move the editor's
+     * cursor (or selection) to the tapped character, like the
+     * Quest stock keyboard's field.
+     *
+     * Display offsets translate by delta from the field's current
+     * caret position, which needs no absolute mapping: the field
+     * shows text before + composition + selection + text after,
+     * length-preserving (newlines become one ⏎ each), so a display
+     * delta is an editor delta. A live composition is submitted
+     * first — tapping elsewhere is a decision to leave it — and
+     * the delta is measured from the pre-submit caret, which sits
+     * at the same text position after the commit.
+     */
+    private fun onInputFieldSelect(displayStart: Int, displayEnd: Int) {
+        val view = inputPreviewView ?: return
+        if (isPasswordField(currentInputEditorInfo?.inputType ?: 0)) return
+        val ic = currentInputConnection ?: return
+        val caretDisplay = view.cursorPosition
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+        // Editor caret the display caret corresponds to: selection
+        // end (the field draws its caret there), or the composing
+        // caret, where start == end.
+        val base = extracted?.selectionEnd
+        if (isComposing) {
+            cancelToggleConfirmTimer()
+            render(session.submit())
+            lastTableKey = null
+            keyboardView?.resetTogglePreview()
+        }
+        if (base != null && base >= 0) {
+            val start = (base + (displayStart - caretDisplay)).coerceAtLeast(0)
+            val end = (base + (displayEnd - caretDisplay)).coerceAtLeast(0)
+            ic.setSelection(minOf(start, end), maxOf(start, end))
+        } else {
+            // Editor would not report its selection: walk the
+            // caret with DPAD keys instead. Selection via
+            // shift+DPAD from the start offset.
+            fun sendDpad(keyCode: Int, shift: Boolean) {
+                val meta = if (shift) {
+                    android.view.KeyEvent.META_SHIFT_ON or
+                        android.view.KeyEvent.META_SHIFT_LEFT_ON
+                } else {
+                    0
+                }
+                ic.sendKeyEvent(
+                    android.view.KeyEvent(
+                        0L, 0L, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, meta,
+                    )
+                )
+                ic.sendKeyEvent(
+                    android.view.KeyEvent(
+                        0L, 0L, android.view.KeyEvent.ACTION_UP, keyCode, 0, meta,
+                    )
+                )
+            }
+            val startDelta = displayStart - caretDisplay
+            val keyCode = if (startDelta < 0) {
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT
+            } else {
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+            }
+            repeat(kotlin.math.abs(startDelta).coerceAtMost(1000)) {
+                sendDpad(keyCode, shift = false)
+            }
+            repeat((displayEnd - displayStart).coerceIn(0, 1000)) {
+                sendDpad(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, shift = true)
+            }
+        }
+        refreshInputPreview()
+    }
+
+    /**
      * Fills the independent input field with the editor text around the
      * cursor.
      *
@@ -1637,14 +1718,14 @@ class ZinnaImeService : InputMethodService() {
             val end = start + preeditShown.length
             full.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             full.setSpan(
-                ForegroundColorSpan(theme.keyPressedColor),
+                ForegroundColorSpan(theme.keyPressedColor.withFullAlpha()),
                 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
         if (selectedShown.isNotEmpty()) {
             val start = beforeShown.length + preeditShown.length
             full.setSpan(
-                BackgroundColorSpan(theme.keyPressedColor),
+                BackgroundColorSpan(theme.keyPressedColor.withFullAlpha()),
                 start, start + selectedShown.length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
@@ -1767,6 +1848,7 @@ class ZinnaImeService : InputMethodService() {
      * plain text after telling mozc to finish what it was composing.
      */
     private fun onCandidateSelected(candidate: MozcSession.Candidate) {
+        keyboardView?.resetTogglePreview()
         cancelToggleConfirmTimer()
         lastWordSpaceAtMs = 0L
         candidateView?.expanded = false

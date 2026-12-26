@@ -24,25 +24,27 @@ class CandidateStripViewTest {
     }
 
     @Test
-    fun stripBandBlendsCandidateTowardKeyAndFollowsKeyAlpha() {
-        // Nebia candidate #1E1830 blended 28% toward key #2E2450,
-        // alpha from the key colour at the default 0.85 opacity
-        // (216): the band separates from the panel while a
-        // background image still shows through it like the keys.
+    fun stripBandBlendsCandidateTowardKeyWithOwnOpacity() {
+        // Nebia candidate #1E1830 blended 28% toward key #2E2450.
+        // Alpha is the strip's own opacity (0.85 -> 216), whatever
+        // alpha the key colour carries: key opacity 0 must not
+        // fade the band, and strip opacity 0 clears it outright.
         assertEquals(
             0xD8221B39.toInt(),
-            stripBackgroundColor(0xFF1E1830.toInt(), 0xD82E2450.toInt()),
+            stripBackgroundColor(0xFF1E1830.toInt(), 0x002E2450, 0.85f),
         )
-        // At the lowest key opacity (alpha 77) the alpha floor
-        // keeps candidate/voice text on a surface of its own.
         assertEquals(
-            0x96221B39.toInt(),
-            stripBackgroundColor(0xFF1E1830.toInt(), 0x4D2E2450),
+            0xFF221B39.toInt(),
+            stripBackgroundColor(0xFF1E1830.toInt(), 0x002E2450, 1f),
+        )
+        assertEquals(
+            0,
+            stripBackgroundColor(0xFF1E1830.toInt(), 0xFF2E2450.toInt(), 0f) ushr 24,
         )
         // A transparent candidate background stays transparent.
         assertEquals(
             0,
-            stripBackgroundColor(0x001E1830, 0xD82E2450.toInt()) ushr 24,
+            stripBackgroundColor(0x001E1830, 0xFF2E2450.toInt(), 1f) ushr 24,
         )
     }
 

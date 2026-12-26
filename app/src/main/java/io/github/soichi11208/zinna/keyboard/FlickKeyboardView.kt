@@ -11,12 +11,53 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import io.github.soichi11208.zinna.theme.KeyboardTheme
+import io.github.soichi11208.zinna.theme.withFullAlpha
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Labels a toggle (cycle) key walks through, in press order.
+ *
+ * The flick outputs are laid out centre/left/up/right/down =
+ * あ/い/う/え/お, which is also the toggle order, so the cycle
+ * can be read off the layout. One exception: the や key's flick
+ * left/right are （ ）, which the toggle table does not cycle
+ * through (や→ゆ→よ only) — brackets on a kana key are dropped.
+ * Pure so the rule is testable off-device.
+ */
+fun toggleCycleLabels(spec: KeySpec): List<String> {
+    val labels = listOfNotNull(
+        spec.center, spec.left, spec.up, spec.right, spec.down,
+    ).map { it.label }
+    val centreIsKana = spec.center.label.firstOrNull()?.let {
+        it in 'ぁ'..'ん' || it in 'ァ'..'ヶ'
+    } == true
+    return if (centreIsKana) labels.filter { it != "（" && it != "）" } else labels
+}
+
+/**
+ * Toggle cycle index for a press: advances when the same key is
+ * pressed again inside the settle window, restarts otherwise.
+ * A zero [delayMs] means the cycle never settles by time, so any
+ * same-key press advances. Pure so the rule is testable.
+ */
+fun nextToggleIndex(
+    sameKey: Boolean,
+    elapsedMs: Long,
+    delayMs: Long,
+    previousIndex: Int,
+    count: Int,
+): Int {
+    if (count <= 0) return 0
+    val continues = sameKey && previousIndex >= 0 &&
+        (delayMs <= 0L || elapsedMs <= delayMs)
+    return if (continues) (previousIndex + 1) % count else 0
+}
 
 /**
  * Renders a [KeyboardLayout] and turns touches into [KeyOutput]s.
@@ -117,6 +158,10 @@ class FlickKeyboardView @JvmOverloads constructor(
             // onSizeChanged never fires. Relying on it left the new layout with no placed keys at
             // all — a blank keyboard that ignores touches.
             activeTouches.clear()
+            hoveredKey = null
+            hoverProgress = 0f
+            tapPulses.clear()
+            resetTogglePreview()
             cancelRepeat()
             refreshPlacement()
             requestLayout()
@@ -161,6 +206,48 @@ class FlickKeyboardView @JvmOverloads constructor(
      */
     var hapticStrength: Int = 50
 
+    /**
+     * Hover highlight + press shrink + tap pulse. On by default:
+     * at ray distance it is the sign a press landed, especially
+     * with transparent key faces. Off leaves the plain pressed
+     * colour change.
+     */
+    var keyAnimationsEnabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) {
+                hoveredKey = null
+                hoverProgress = 0f
+                tapPulses.clear()
+            }
+            invalidate()
+        }
+
+    /** Whether same-key presses cycle (toggle / both input modes). */
+    var toggleEnabled: Boolean = false
+
+    /** Settle window for the toggle preview's cycle tracking. */
+    var toggleConfirmDelayMs: Long = 1000L
+
+    /** Key under the ray/mouse hover, if the panel reports hover. */
+    private var hoveredKey: PlacedKey? = null
+    private var hoverProgress: Float = 0f
+    private var lastAnimFrameMs: Long = 0L
+
+    private class TapPulse(val bounds: RectF, val startMs: Long)
+    private val tapPulses = mutableListOf<TapPulse>()
+
+    /** Last toggle key pressed, for the cycle preview. */
+    private var lastToggleSpec: KeySpec? = null
+    private var lastToggleIndex: Int = -1
+    private var lastTogglePressMs: Long = 0L
+
+    /** Ends toggle-preview tracking (candidate picked, voice, …). */
+    fun resetTogglePreview() {
+        lastToggleSpec = null
+        lastToggleIndex = -1
+    }
+
     private fun vibrate(long: Boolean = false) {
         if (!theme.hapticFeedback || hapticStrength <= 0) return
         val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -204,6 +291,10 @@ class FlickKeyboardView @JvmOverloads constructor(
          * off the key cancels it back to the letter.
          */
         var longPressPreview: KeyOutput? = null,
+        /** When the finger landed, for the press-shrink animation. */
+        val downTimeMs: Long = SystemClock.uptimeMillis(),
+        /** Toggle cycle position this press lands on, or -1. */
+        var toggleIndex: Int = -1,
     )
 
     private var placedKeys: List<PlacedKey> = emptyList()
@@ -217,6 +308,8 @@ class FlickKeyboardView @JvmOverloads constructor(
     private val enterLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val guideBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val guideLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
@@ -243,6 +336,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         enterLabelPaint.color = theme.labelColor
         guideBackgroundPaint.color = theme.flickGuideColor
         guideLabelPaint.color = theme.flickGuideLabelColor
+        // Hover/tap feedback is a readout, not a key face: full
+        // alpha so it survives key opacity 0.
+        ringPaint.color = theme.keyPressedColor.withFullAlpha()
+        overlayPaint.color = theme.flickGuideColor.withFullAlpha()
         // The parent paints the panel — a colour, or the user's background image. Painting it here
         // too would cover that image with an opaque rectangle.
     }
@@ -322,13 +419,17 @@ class FlickKeyboardView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val radius = theme.keyCornerRadiusDp * resources.displayMetrics.density
+        val now = SystemClock.uptimeMillis()
+        val animating = advanceAnimations(now)
 
         for (placed in placedKeys) {
             // With flat keys only the pressed one gets a shape: the resting keys are their labels
             // and nothing else, so the panel (or the user's background image) shows through.
             val isEnter = placed.spec.center.action is KeyAction.Enter
+            val pressed = isPressed(placed)
+            val hovered = keyAnimationsEnabled && placed === hoveredKey
             val paint = when {
-                isPressed(placed) -> if (isEnter) modifierPaint else keyPressedPaint
+                pressed -> if (isEnter) modifierPaint else keyPressedPaint
                 // Enter carries the accent colour at rest, Gboard-style: it is the one key
                 // whose miss costs a sent message, so it should be findable at a glance.
                 isEnter -> keyPressedPaint
@@ -336,7 +437,31 @@ class FlickKeyboardView @JvmOverloads constructor(
                 placed.spec.style == KeyStyle.CHARACTER -> keyPaint
                 else -> modifierPaint
             }
-            if (paint != null) canvas.drawRoundRect(placed.bounds, radius, radius, paint)
+            // Hover grows the face a touch, a press shrinks it: the
+            // ray target answers before, and as, it is hit.
+            var scale = 1f
+            if (keyAnimationsEnabled) {
+                if (hovered) scale += HOVER_GROW * hoverProgress
+                if (pressed) {
+                    val downMs = activeTouches.values
+                        .firstOrNull { it.key === placed }?.downTimeMs ?: now
+                    val pressProgress = ((now - downMs).toFloat() / PRESS_SHRINK_MS)
+                        .coerceIn(0f, 1f)
+                    scale -= PRESS_SHRINK * pressProgress
+                }
+            }
+            val face = scaledRect(placed.bounds, scale)
+            if (paint != null) canvas.drawRoundRect(face, radius, radius, paint)
+            if (keyAnimationsEnabled && (hovered || pressed)) {
+                // Accent wash + ring at full alpha: visible even
+                // when the key faces themselves are transparent.
+                val strength = if (pressed) 1f else hoverProgress
+                overlayPaint.alpha = (OVERLAY_ALPHA * strength).toInt()
+                canvas.drawRoundRect(face, radius, radius, overlayPaint)
+                ringPaint.alpha = (RING_ALPHA * strength).toInt()
+                ringPaint.strokeWidth = RING_WIDTH_DP * resources.displayMetrics.density
+                canvas.drawRoundRect(face, radius, radius, ringPaint)
+            }
             // The ↵ mark reads small at label size; draw it larger than the other faces.
             val facePaint = if (isEnter) enterLabelPaint else labelPaint
             val baseline = placed.bounds.centerY() - (facePaint.descent() + facePaint.ascent()) / 2f
@@ -354,19 +479,179 @@ class FlickKeyboardView @JvmOverloads constructor(
             }
         }
 
+        // Tap pulses: an expanding ring where a press just landed,
+        // so a quick tap still leaves a visible trace.
+        if (keyAnimationsEnabled) {
+            for (pulse in tapPulses) {
+                val t = (now - pulse.startMs).toFloat() / TAP_PULSE_MS
+                if (t !in 0f..1f) continue
+                ringPaint.alpha = (RING_ALPHA * (1f - t)).toInt()
+                ringPaint.strokeWidth = RING_WIDTH_DP * resources.displayMetrics.density
+                canvas.drawRoundRect(
+                    scaledRect(pulse.bounds, 1f + TAP_PULSE_GROW * t),
+                    radius, radius, ringPaint,
+                )
+            }
+        }
+
         // Long-press symbol preview, enlarged above its key while held.
         for (touch in activeTouches.values) {
             touch.longPressPreview?.let { drawLongPressPreview(canvas, touch, it, radius) }
         }
 
+        // Press previews, separate by plane family: qwerty shows
+        // the letter being pressed (the symbol long-press above
+        // replaces it once it fires); a toggle key shows its cycle
+        // with the position this press lands on. Flick planes keep
+        // the flick guide below.
+        for (touch in activeTouches.values) {
+            if (touch.longPressPreview != null) continue
+            when {
+                isTogglePreviewTouch(touch) -> drawTogglePreview(canvas, touch, radius)
+                isQwertyPlane() -> drawQwertyPressPreview(canvas, touch, radius)
+            }
+        }
+
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.
         for (touch in activeTouches.values) {
             if (!flickEnabled || !touch.key.spec.hasFlicks) continue
+            // The toggle preview already answers for a centre
+            // press; the flick guide takes over once the finger
+            // actually moves into a direction.
+            if (isTogglePreviewTouch(touch) &&
+                touch.direction == FlickDirection.CENTER
+            ) continue
             when (guideStyle) {
                 FlickGuideStyle.PREVIEW -> drawFlickPreview(canvas, touch, radius)
                 FlickGuideStyle.DIRECTIONS -> drawFlickGuide(canvas, touch, radius)
             }
         }
+
+        if (animating) postInvalidateOnAnimation()
+    }
+
+    /**
+     * Steps hover/pulse animation state to [now]; true while
+     * another frame is needed. Press-shrink needs frames only
+     * briefly after a finger lands.
+     */
+    private fun advanceAnimations(now: Long): Boolean {
+        if (!keyAnimationsEnabled) return false
+        val elapsed = if (lastAnimFrameMs == 0L) 16L else now - lastAnimFrameMs
+        lastAnimFrameMs = now
+        val target = if (hoveredKey != null && activeTouches.isEmpty()) 1f else 0f
+        val step = elapsed.toFloat() / HOVER_ANIM_MS
+        hoverProgress = when {
+            hoverProgress < target -> minOf(target, hoverProgress + step)
+            hoverProgress > target -> maxOf(target, hoverProgress - step)
+            else -> hoverProgress
+        }
+        tapPulses.removeAll { now - it.startMs > TAP_PULSE_MS }
+        val pressAnimating = activeTouches.values.any {
+            now - it.downTimeMs < PRESS_SHRINK_MS
+        }
+        return hoverProgress != target || tapPulses.isNotEmpty() || pressAnimating
+    }
+
+    /** [rect] scaled about its centre by [scale]. */
+    private fun scaledRect(rect: RectF, scale: Float): RectF {
+        if (scale == 1f) return rect
+        val dx = rect.width() * (scale - 1f) / 2f
+        val dy = rect.height() * (scale - 1f) / 2f
+        return RectF(rect.left - dx, rect.top - dy, rect.right + dx, rect.bottom + dy)
+    }
+
+    private fun isQwertyPlane(): Boolean =
+        layout?.inputStyle == InputStyle.QWERTY_HIRAGANA ||
+            layout?.inputStyle == InputStyle.QWERTY_HALFWIDTH_ASCII
+
+    /** A centre press on a cycling character key, previewed as a cycle. */
+    private fun isTogglePreviewTouch(touch: Touch): Boolean =
+        toggleEnabled && touch.toggleIndex >= 0 &&
+            touch.key.spec.center.action is KeyAction.Input &&
+            toggleCycleLabels(touch.key.spec).size > 1
+
+    /**
+     * Qwerty press preview: the letter enlarged above the key
+     * while held, the way phone keyboards confirm a tap. The
+     * long-press symbol preview is a separate bubble that takes
+     * this one's place once the hold fires.
+     */
+    private fun drawQwertyPressPreview(canvas: Canvas, touch: Touch, radius: Float) {
+        val output = touch.key.spec.center
+        if (output.action !is KeyAction.Input) return
+        drawPreviewBubble(canvas, touch.key.bounds, shiftApplied(output).label, radius)
+    }
+
+    /**
+     * Toggle press preview: the key's whole cycle in a row above
+     * the key, current position lit. Without it a repeated press
+     * gave no sign which character the cycle had reached until
+     * after release — the flick guide never spoke for toggle.
+     */
+    private fun drawTogglePreview(canvas: Canvas, touch: Touch, radius: Float) {
+        val labels = toggleCycleLabels(touch.key.spec)
+        if (labels.isEmpty()) return
+        val density = resources.displayMetrics.density
+        val bounds = touch.key.bounds
+        val cellW = max(bounds.width() * 0.62f, 44f * density)
+        val w = cellW * labels.size
+        val h = bounds.height() * 0.92f
+        previewRect.set(
+            bounds.centerX() - w / 2f, bounds.top - h - 6f * density,
+            bounds.centerX() + w / 2f, bounds.top - 6f * density,
+        )
+        clampIntoView(previewRect)
+        guideBackgroundPaint.alpha = 255
+        canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
+        val current = touch.toggleIndex.coerceIn(0, labels.lastIndex)
+        for ((index, label) in labels.withIndex()) {
+            val cellLeft = previewRect.left + cellW * index
+            if (index == current) {
+                overlayPaint.alpha = 255
+                canvas.drawRoundRect(
+                    RectF(
+                        cellLeft + 3f * density, previewRect.top + 3f * density,
+                        cellLeft + cellW - 3f * density, previewRect.bottom - 3f * density,
+                    ),
+                    radius * 0.8f, radius * 0.8f, overlayPaint,
+                )
+            }
+            guideLabelPaint.color = if (index == current) {
+                theme.flickGuideSelectedLabelColor
+            } else {
+                theme.flickGuideLabelColor
+            }
+            val baseline = previewRect.centerY() -
+                (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+            canvas.drawText(label, cellLeft + cellW / 2f, baseline, guideLabelPaint)
+        }
+    }
+
+    /** One enlarged label in a bubble above [bounds]. */
+    private fun drawPreviewBubble(
+        canvas: Canvas,
+        bounds: RectF,
+        label: String,
+        radius: Float,
+    ) {
+        val density = resources.displayMetrics.density
+        val w = max(bounds.width(), 64f * density)
+        val h = bounds.height() * 1.05f
+        previewRect.set(
+            bounds.centerX() - w / 2f, bounds.top - h - 6f * density,
+            bounds.centerX() + w / 2f, bounds.top - 6f * density,
+        )
+        clampIntoView(previewRect)
+        guideBackgroundPaint.alpha = 255
+        canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
+        val savedSize = guideLabelPaint.textSize
+        guideLabelPaint.textSize = savedSize * 1.5f
+        guideLabelPaint.color = theme.flickGuideSelectedLabelColor
+        val baseline =
+            previewRect.centerY() - (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+        canvas.drawText(label, previewRect.centerX(), baseline, guideLabelPaint)
+        guideLabelPaint.textSize = savedSize
     }
 
     /**
@@ -516,6 +801,43 @@ class FlickKeyboardView @JvmOverloads constructor(
         return PointF(dx, dy)
     }
 
+    /** Key whose hit target contains the point, nearest centre winning overlaps. */
+    private fun keyAt(x: Float, y: Float): PlacedKey? = placedKeys
+        .filter { it.hitBounds.contains(x, y) }
+        .minByOrNull { placed ->
+            val dx = x - placed.bounds.centerX()
+            val dy = y - placed.bounds.centerY()
+            dx * dx + dy * dy
+        }
+
+    /**
+     * Ray / mouse hover: the key under the cursor lights up
+     * before it is pressed, so aiming is visible. Panels that
+     * never send hover simply never light a key this way; the
+     * press feedback still works.
+     */
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (!keyAnimationsEnabled) return super.onHoverEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                val key = keyAt(event.x, event.y)
+                if (key !== hoveredKey) {
+                    hoveredKey = key
+                    lastAnimFrameMs = 0L
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                if (hoveredKey != null) {
+                    hoveredKey = null
+                    lastAnimFrameMs = 0L
+                    invalidate()
+                }
+            }
+        }
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -560,13 +882,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         // grown with hitInset overlaps its neighbours, and it should win only the ground it
         // is actually closest to. With no insets the targets never overlap and this is the
         // same answer the old first-match gave.
-        val key = placedKeys
-            .filter { it.hitBounds.contains(x, y) }
-            .minByOrNull { placed ->
-                val dx = x - placed.bounds.centerX()
-                val dy = y - placed.bounds.centerY()
-                dx * dx + dy * dy
-            } ?: return false
+        val key = keyAt(x, y) ?: return false
         // A new finger means the previous key is settled; commit it rather than letting a stray
         // move event on the old pointer rewrite it.
         activeTouches.values.forEach { commit(it) }
@@ -576,6 +892,27 @@ class FlickKeyboardView @JvmOverloads constructor(
 
         val touch = Touch(key, x, y)
         activeTouches[pointerId] = touch
+        // Cycle tracking for the toggle preview. Any other key
+        // ends the run, mirroring mozc's own toggling.
+        if (toggleEnabled && key.spec.center.action is KeyAction.Input) {
+            val labels = toggleCycleLabels(key.spec)
+            if (labels.size > 1) {
+                touch.toggleIndex = nextToggleIndex(
+                    sameKey = lastToggleSpec === key.spec,
+                    elapsedMs = touch.downTimeMs - lastTogglePressMs,
+                    delayMs = toggleConfirmDelayMs,
+                    previousIndex = lastToggleIndex,
+                    count = labels.size,
+                )
+                lastToggleSpec = key.spec
+                lastToggleIndex = touch.toggleIndex
+                lastTogglePressMs = touch.downTimeMs
+            } else {
+                resetTogglePreview()
+            }
+        } else {
+            resetTogglePreview()
+        }
         vibrate()
 
         if (key.spec.center.action is KeyAction.SwitchLayout) {
@@ -629,6 +966,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         }
         val direction = resolveDirection(touch, x, y)
         if (direction != touch.direction) {
+            if (direction != FlickDirection.CENTER) resetTogglePreview()
             touch.direction = direction
             // Once the finger leaves the centre the key is no longer a hold-to-repeat candidate,
             // and a flick is not a long-press either.
@@ -642,6 +980,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         val touch = activeTouches.remove(pointerId) ?: return
         cancelRepeat()
         cancelLongPressTimer()
+        if (keyAnimationsEnabled) {
+            tapPulses += TapPulse(RectF(touch.key.bounds), SystemClock.uptimeMillis())
+            lastAnimFrameMs = 0L
+        }
         commit(touch)
         invalidate()
     }
@@ -821,5 +1163,16 @@ class FlickKeyboardView @JvmOverloads constructor(
         private const val HINT_TEXT_SCALE = 0.45f
         private const val HINT_ALPHA = 140
         private const val HINT_INSET_DP = 4f
+
+        /** Hover grow / press shrink amounts and timings. */
+        private const val HOVER_GROW = 0.04f
+        private const val HOVER_ANIM_MS = 120f
+        private const val PRESS_SHRINK = 0.05f
+        private const val PRESS_SHRINK_MS = 90f
+        private const val TAP_PULSE_MS = 220f
+        private const val TAP_PULSE_GROW = 0.12f
+        private const val OVERLAY_ALPHA = 70f
+        private const val RING_ALPHA = 190f
+        private const val RING_WIDTH_DP = 2.5f
     }
 }

@@ -112,6 +112,18 @@ data class KeyboardTheme(
     }
 }
 
+/**
+ * This colour at full alpha, whatever opacity scaling it went through.
+ *
+ * For the marks that must never fade with the key faces: the input
+ * field's caret, the composing text, the selection, the voice
+ * waveform and listening mic. Those are readouts, not key faces —
+ * at key opacity 0 they were vanishing along with the keys, which
+ * left nothing on screen saying where the cursor was or whether
+ * dictation was running.
+ */
+fun Int.withFullAlpha(): Int = this or 0xFF000000.toInt()
+
 /** This colour with its alpha multiplied by [factor], clamped to the byte range. */
 private fun Int.withAlphaScaledBy(factor: Float): Int {
     val alpha = (Color.alpha(this) * factor).toInt().coerceIn(0, 255)

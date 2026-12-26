@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.widget.TextView
 
 /**
@@ -18,6 +19,12 @@ import android.widget.TextView
  * a blinking caret at the real insertion point. Long text scrolls
  * sideways to keep the caret in view instead of being ellipsised away —
  * the tail the user is typing is always the part on show.
+ *
+ * It is also editable, like the Quest stock keyboard's field: a
+ * tap moves the editor's cursor to that character and a drag
+ * selects a range. The view only reports display offsets via
+ * [onSelectOffsets]; the service translates them into editor
+ * selection through the InputConnection.
  */
 @SuppressLint("ViewConstructor")
 class InputFieldView(context: Context) : TextView(context) {
@@ -40,6 +47,21 @@ class InputFieldView(context: Context) : TextView(context) {
         }
 
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    /**
+     * Called with display-text offsets when the user taps (start
+     * == end) or drag-selects in the field.
+     */
+    var onSelectOffsets: ((start: Int, end: Int) -> Unit)? = null
+
+    /** Selection highlight colour; set from the theme's accent. */
+    var selectionColor: Int = 0xFF7C5CFF.toInt()
+
+    private var dragStartOffset: Int? = null
+    private var dragEndOffset: Int? = null
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
@@ -104,7 +126,68 @@ class InputFieldView(context: Context) : TextView(context) {
         }
     }
 
+    /** Display offset nearest to view x [x], or null with no text/layout. */
+    private fun offsetForX(x: Float): Int? {
+        val layout = layout ?: return null
+        val textLength = text?.length ?: return null
+        // Layout coordinates include padding and scroll.
+        val layoutX = x + scrollX - totalPaddingLeft
+        return layout.getOffsetForHorizontal(0, layoutX).coerceIn(0, textLength)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (onSelectOffsets == null) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartOffset = offsetForX(event.x)
+                dragEndOffset = dragStartOffset
+                parent?.requestDisallowInterceptTouchEvent(true)
+                invalidate()
+                return dragStartOffset != null
+            }
+            MotionEvent.ACTION_MOVE -> {
+                dragEndOffset = offsetForX(event.x) ?: dragEndOffset
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val start = dragStartOffset
+                val end = offsetForX(event.x) ?: dragEndOffset
+                dragStartOffset = null
+                dragEndOffset = null
+                invalidate()
+                if (start != null && end != null) {
+                    onSelectOffsets?.invoke(minOf(start, end), maxOf(start, end))
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                dragStartOffset = null
+                dragEndOffset = null
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
     override fun onDraw(canvas: Canvas) {
+        // Drag-selection band behind the text.
+        val dragStart = dragStartOffset
+        val dragEnd = dragEndOffset
+        val layoutForSelection = layout
+        if (dragStart != null && dragEnd != null && dragStart != dragEnd &&
+            layoutForSelection != null
+        ) {
+            selectionPaint.color = selectionColor
+            selectionPaint.alpha = 110
+            val x1 = totalPaddingLeft +
+                layoutForSelection.getPrimaryHorizontal(minOf(dragStart, dragEnd))
+            val x2 = totalPaddingLeft +
+                layoutForSelection.getPrimaryHorizontal(maxOf(dragStart, dragEnd))
+            val top = (height - textSize * 1.25f) / 2f
+            canvas.drawRect(x1, top, x2, top + textSize * 1.25f, selectionPaint)
+        }
         super.onDraw(canvas)
         if (!cursorVisible) return
         val layout = layout ?: return

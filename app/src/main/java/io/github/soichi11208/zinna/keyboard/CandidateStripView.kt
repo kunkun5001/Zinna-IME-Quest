@@ -32,6 +32,7 @@ import androidx.core.content.ContextCompat
 import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.ime.MozcSession
 import io.github.soichi11208.zinna.theme.KeyboardTheme
+import io.github.soichi11208.zinna.theme.withFullAlpha
 
 /**
  * Horizontal padding that centres a start compound drawable of
@@ -51,26 +52,22 @@ fun iconOnlySidePaddingPx(chipWidthPx: Int, iconPx: Int): Int =
  * candidate background equals the panel background, so the plain
  * colour would draw a band nobody can see, while the blend still
  * reads as a separate surface and stays clearly behind the key
- * faces themselves. The alpha follows the key colour's alpha —
- * which already carries the key-opacity setting — so a background
- * image shows through the band about as much as through the keys
- * instead of the band blanking it out, but with a floor: at the
- * lowest key opacity the candidate / voice text still needs a
- * surface of its own to sit on. Pure arithmetic (no android.graphics
- * .Color) so the rule is testable off-device.
+ * faces themselves. The alpha is the strip's own opacity setting
+ * ([opacity], 0-1), independent of the key opacity: the keys can
+ * vanish over a background image while the strip keeps its
+ * surface, or the strip can go clear while the keys stay solid.
+ * Only the key colour's RGB feeds the blend; its alpha (which
+ * carries the key-opacity setting) is ignored. Pure arithmetic
+ * (no android.graphics.Color) so the rule is testable off-device.
  */
-fun stripBackgroundColor(candidateBackground: Int, keyColor: Int): Int {
+fun stripBackgroundColor(candidateBackground: Int, keyColor: Int, opacity: Float): Int {
     fun channel(shift: Int): Int {
         val candidate = (candidateBackground ushr shift) and 0xFF
         val key = (keyColor ushr shift) and 0xFF
         return (candidate * 72 + key * 28 + 50) / 100
     }
     val candidateAlpha = candidateBackground ushr 24
-    val keyAlpha = keyColor ushr 24
-    val alpha = maxOf(
-        candidateAlpha * keyAlpha / 255,
-        minOf(candidateAlpha, 150),
-    )
+    val alpha = (candidateAlpha * opacity.coerceIn(0f, 1f)).toInt()
     return (alpha shl 24) or (channel(16) shl 16) or
         (channel(8) shl 8) or channel(0)
 }
@@ -266,13 +263,23 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             applyTheme(voiceSettingsButton)
             applyTheme(voiceDeleteButton)
             applyVoiceButtonStyle()
-            waveformView.barColor = value.keyPressedColor
+            waveformView.barColor = value.keyPressedColor.withFullAlpha()
             applyMicState()
             invalidate()
         }
 
     /** Vibration strength 0-100, shared with the keyboard; 0 is off. */
     var hapticStrength: Int = 50
+
+    /**
+     * Opacity of the strip's background band, from its own setting.
+     * Independent of the key opacity the theme colours carry.
+     */
+    var stripOpacity: Float = 0.85f
+        set(value) {
+            field = value
+            applyStripBackground()
+        }
 
     private fun vibrate() {
         if (!theme.hapticFeedback || hapticStrength <= 0) return
@@ -891,8 +898,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     /**
      * The fold and cancel buttons wear the mic button's clothes: a rounded
-     * pill in the (opacity-adjusted) key colour, so they read as buttons at
-     * ray distance instead of bare glyphs.
+     * pill in the key colour at full alpha, so they read as buttons at
+     * ray distance instead of bare glyphs. Full alpha on purpose: the
+     * voice bar is a readout/control surface, not key faces, and at
+     * key opacity 0 it must not vanish with the keys.
      */
     private fun applyVoiceButtonStyle() {
         val density = resources.displayMetrics.density
@@ -903,7 +912,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             button.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 999f * density
-                setColor(theme.keyColor)
+                setColor(theme.keyColor.withFullAlpha())
             }
         }
     }
@@ -926,7 +935,12 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         micButton.contentDescription = if (micListening) "音声入力を停止" else "音声入力"
         micButton.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (micListening) theme.keyPressedColor else theme.keyColor)
+            // Full alpha either way: the mic is the voice surface,
+            // not a key face, so key opacity 0 must not erase it.
+            setColor(
+                if (micListening) theme.keyPressedColor.withFullAlpha()
+                else theme.keyColor.withFullAlpha()
+            )
         }
     }
 
@@ -1049,7 +1063,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * few dp from the strip's edges separates the whole row from
      * the input field above and the keys below, in a colour derived
      * from the candidate background (see [stripBackgroundColor] for
-     * the blend and the key-opacity-following alpha). The chips'
+     * the blend; the alpha is the strip's own opacity setting). The chips'
      * key faces are untouched and sit on top of it. The band is the
      * view background, so it never clips a chip being drag-edited
      * below the strip.
@@ -1059,7 +1073,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         val band = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = theme.keyCornerRadiusDp * density
-            setColor(stripBackgroundColor(theme.candidateBackgroundColor, theme.keyColor))
+            setColor(
+                stripBackgroundColor(
+                    theme.candidateBackgroundColor, theme.keyColor, stripOpacity,
+                )
+            )
         }
         val inset = (4 * density).toInt()
         // LayerDrawable rather than InsetDrawable's four-inset
@@ -1142,7 +1160,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         pastePopup.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = theme.keyCornerRadiusDp * density
-            setColor(theme.keyPressedColor)
+            // An alert button, not a key face: full alpha even at
+            // key opacity 0, or the one-tap paste vanishes.
+            setColor(theme.keyPressedColor.withFullAlpha())
         }
         pastePopupLabel.setTextColor(theme.candidateTextColor)
         pastePopupLabel.setTextSize(
@@ -1573,7 +1593,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         applyTheme(voiceSettingsButton)
         applyTheme(voiceDeleteButton)
         applyVoiceButtonStyle()
-        waveformView.barColor = theme.keyPressedColor
+        waveformView.barColor = theme.keyPressedColor.withFullAlpha()
         // Empty until the service hands over the stored right area;
         // this also sets the scroll padding and layer margins.
         renderRightArea()
@@ -1754,7 +1774,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     private fun highlight(index: Int, on: Boolean) {
         val view = container.getChildAt(index) ?: return
-        if (on) view.setBackgroundColor(theme.keyPressedColor) else view.background = null
+        if (on) view.setBackgroundColor(theme.keyPressedColor.withFullAlpha())
+        else view.background = null
     }
 
     private fun newChip(): TextView = IconChipTextView(context).apply {

@@ -1474,6 +1474,8 @@ private fun AppearanceCard() {
     var pureBlack by remember { mutableStateOf(settings.pureBlack) }
     var opacity by remember { mutableStateOf(settings.backgroundOpacity) }
     var keyOpacity by remember { mutableStateOf(settings.keyOpacity) }
+    var stripOpacity by remember { mutableStateOf(settings.candidateStripOpacity) }
+    var keyAnimation by remember { mutableStateOf(settings.keyAnimationEnabled) }
     var hasImage by remember { mutableStateOf(settings.backgroundImage != null) }
     var fontScale by remember { mutableStateOf(settings.keyLabelFontScale) }
     var emojiScale by remember { mutableStateOf(settings.emojiSizeScale) }
@@ -1651,6 +1653,32 @@ private fun AppearanceCard() {
                 onValueChange = { keyOpacity = it },
                 onValueChangeFinished = { settings.keyOpacity = keyOpacity },
                 valueRange = ImeSettings.MIN_KEY_OPACITY..ImeSettings.MAX_KEY_OPACITY,
+            )
+
+            Text(
+                "候補バーの不透明度  ${(stripOpacity * 100).toInt()}%",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "候補・音声バーの背景だけをキーと別に変えます",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = stripOpacity,
+                onValueChange = { stripOpacity = it },
+                onValueChangeFinished = { settings.candidateStripOpacity = stripOpacity },
+                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_OPACITY..
+                    ImeSettings.MAX_CANDIDATE_STRIP_OPACITY,
+            )
+
+            SwitchRow(
+                title = "キーアニメーション",
+                body = "カーソルを合わせた時とタップした時にキーが反応します",
+                checked = keyAnimation,
+                onCheckedChange = {
+                    keyAnimation = it
+                    settings.keyAnimationEnabled = it
+                },
             )
 
             HorizontalDivider()

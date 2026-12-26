@@ -238,7 +238,7 @@ class ImeSettings(context: Context) {
         const val DEFAULT_BACKGROUND_OPACITY = 0.45f
         const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
         const val MIN_KEY_HEIGHT_SCALE = 0.7f
-        const val MAX_KEY_HEIGHT_SCALE = 1.5f
+        const val MAX_KEY_HEIGHT_SCALE = 2.2f
 
         const val DEFAULT_KEYBOARD_WIDTH_SCALE = 0.75f
         const val MIN_KEYBOARD_WIDTH_SCALE = 0.5f

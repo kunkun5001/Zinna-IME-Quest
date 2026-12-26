@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.ime.MozcSession
 import io.github.soichi11208.zinna.theme.KeyboardTheme
@@ -402,8 +403,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         gravity = Gravity.CENTER
         isSingleLine = true
         contentDescription = "音声入力"
-        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
-        compoundDrawablePadding = 0
+        // Foreground + CENTER gravity, not a compound drawable: TextView
+        // does not centre a lone compound drawable in the view, it parks
+        // it beside the (empty) text, visibly off-centre in the round face.
+        foreground = ContextCompat.getDrawable(context, R.drawable.ic_mic)?.mutate()
+        foregroundGravity = Gravity.CENTER
         setOnClickListener { clicked ->
             vibrate()
             micListener?.invoke()
@@ -607,7 +611,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             // A chip reused from the idle actions still has their icon attached.
             if (view.getTag(R.id.chip_icon) != 0) {
                 view.setTag(R.id.chip_icon, 0)
-                view.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
+                view.foreground = null
             }
             // ...and their key face and spacing. Candidates stay plain; only
             // the focused one is highlighted, below.
@@ -660,14 +664,19 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             if (view.text != action.label) view.text = action.label
             if (view.getTag(R.id.chip_icon) != action.iconRes) {
                 view.setTag(R.id.chip_icon, action.iconRes)
-                view.setCompoundDrawablesRelativeWithIntrinsicBounds(action.iconRes, 0, 0, 0)
+                // Foreground + CENTER gravity, not a compound drawable:
+                // a lone compound drawable sits beside the empty text
+                // instead of in the middle of the key face, and zeroing
+                // compoundDrawablePadding only partly hid that. The
+                // foreground is centred in the whole chip, padding and
+                // min-width included. Glyph labels stay as centred text.
+                view.foreground = if (action.iconRes == 0) null else
+                    ContextCompat.getDrawable(context, action.iconRes)?.mutate()
+                view.foregroundGravity = Gravity.CENTER
+                view.foregroundTintList =
+                    ColorStateList.valueOf(theme.candidateTextColor)
             }
-            // Icon-only chips: TextView centres icon + drawable padding +
-            // text as one group, so the padding kept for labelled chips
-            // shoves a lone icon off the centre of its key face.
-            view.compoundDrawablePadding =
-                if (action.label.isEmpty() || action.iconRes == 0) 0
-                else (6 * resources.displayMetrics.density).toInt()
+            view.compoundDrawablePadding = 0
             view.gravity = Gravity.CENTER
             // A key face of its own — key colour (opacity included), key
             // corner radius — with margins so the icons breathe.
@@ -761,6 +770,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         view.compoundDrawablePadding = padding / 2
         // The icons ship white so they can take the text colour, whatever the theme sets it to.
         view.compoundDrawableTintList = ColorStateList.valueOf(theme.candidateTextColor)
+        view.foregroundTintList = ColorStateList.valueOf(theme.candidateTextColor)
     }
 
     fun clear() = setCandidates(emptyList(), -1)

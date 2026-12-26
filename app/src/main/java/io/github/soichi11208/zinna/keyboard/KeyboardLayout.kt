@@ -59,6 +59,11 @@ data class KeySpec(
     val repeatable: Boolean = false,
     /** Visual role, so themes can style modifiers differently from character keys. */
     val style: KeyStyle = KeyStyle.CHARACTER,
+    /**
+     * Touch-target adjustment, independent of the drawn key face. Null (every bundled layout)
+     * means the hit area is exactly the drawn rectangle. See [HitInsets].
+     */
+    val hitInset: HitInsets? = null,
 ) {
     fun output(direction: FlickDirection): KeyOutput? = when (direction) {
         FlickDirection.CENTER -> center
@@ -72,6 +77,52 @@ data class KeySpec(
     val hasFlicks: Boolean get() = left != null || up != null || right != null || down != null
 
     val faceLabel: String get() = label ?: center.label
+}
+
+/**
+ * Per-edge adjustment of a key's touch target, in dp, relative to its drawn rectangle.
+ *
+ * Positive values shrink the target from that edge; negative values grow it past the drawn
+ * face — into the gap, or over a neighbour. This is the data foundation for a Keys Cafe-style
+ * layout editor: what a key looks like and what it catches are separate facts, each editable
+ * in the layout JSON without touching the other. When grown targets overlap, the key whose
+ * centre is nearest the touch wins, so an expanded key steals only the area it is closest to.
+ *
+ * Example, a backspace that catches 6dp more on its left and 4dp less on top:
+ * `"hitInset": { "leftDp": -6.0, "topDp": 4.0 }`
+ */
+@Serializable
+data class HitInsets(
+    val leftDp: Float = 0f,
+    val topDp: Float = 0f,
+    val rightDp: Float = 0f,
+    val bottomDp: Float = 0f,
+) {
+    /**
+     * Applies the insets to a rectangle given as edges, returning `[left, top, right, bottom]`.
+     *
+     * Pure arithmetic on floats rather than RectF so it can be unit-tested off-device. Insets
+     * that would invert the rectangle (left past right, top past bottom) are clamped to the
+     * centre line instead: a key edited into nothing should still catch its own centre rather
+     * than become untouchable.
+     */
+    fun applyTo(left: Float, top: Float, right: Float, bottom: Float, density: Float): FloatArray {
+        var l = left + leftDp * density
+        var t = top + topDp * density
+        var r = right - rightDp * density
+        var b = bottom - bottomDp * density
+        if (l > r) {
+            val centre = (left + right) / 2f
+            l = centre
+            r = centre
+        }
+        if (t > b) {
+            val centre = (top + bottom) / 2f
+            t = centre
+            b = centre
+        }
+        return floatArrayOf(l, t, r, b)
+    }
 }
 
 @Serializable
@@ -215,6 +266,38 @@ enum class InputStyle(
  * so it is the one that visibly changes. QWERTY styles have no toggle counterpart and pass
  * through untouched either way.
  */
+/**
+ * How the 12-key planes turn presses into characters.
+ *
+ * [TOGGLE] is the feature-phone way: the same key cycles あ→い→う→え→お, and flick directions
+ * are ignored — on a Quest panel, aiming a controller ray and dragging it is the hard way to
+ * reach い. [FLICK] is the upstream way: directions select, and a repeated key repeats its
+ * character. [BOTH] runs the cycle and the directions side by side, which is what this fork
+ * did before the choice existed.
+ */
+enum class InputMode {
+    TOGGLE,
+    FLICK,
+    BOTH;
+
+    /** Same-key presses cycle, the settle timer runs, and ▶ acts as the 区切り key. */
+    val usesToggle: Boolean get() = this != FLICK
+
+    /** Flick directions select their assigned output instead of falling back to the centre. */
+    val usesFlick: Boolean get() = this != TOGGLE
+
+    companion object {
+        /**
+         * Reads the stored mode, migrating the pre-3-choice boolean when there is no mode yet:
+         * toggle on meant cycle-plus-flick ([BOTH]), toggle off meant flick-only ([FLICK]).
+         * An unreadable stored value falls back to that same migration rather than guessing.
+         */
+        fun of(stored: String?, legacyToggleInput: Boolean): InputMode =
+            entries.firstOrNull { it.name == stored }
+                ?: if (legacyToggleInput) BOTH else FLICK
+    }
+}
+
 fun InputStyle.withToggleInput(enabled: Boolean): InputStyle {
     if (!enabled) return this
     return when (this) {

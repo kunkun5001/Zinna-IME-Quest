@@ -3,6 +3,7 @@ package io.github.soichi11208.zinna.settings
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
+import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import java.io.File
 
@@ -108,18 +109,24 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * Toggle (携帯/サイクル) input: pressing the same 12-key repeatedly cycles its characters
-     * (あ→い→う→え→お) instead of repeating the first one.
+     * Toggle (携帯/サイクル), flick, or both. See [InputMode].
      *
-     * On by default in this fork — it is built for a Quest panel, where flicking with a
-     * controller ray is the hard way to reach い. Flick directions keep working alongside it.
-     * Turning it off restores the upstream flick-only behaviour exactly: the kana plane goes
-     * back to mozc's flick table and a repeated key repeats its character.
+     * Stored by name under its own key. Installs from before the 3-choice setting only have
+     * the old boolean, which [InputMode.of] migrates without changing behaviour: on was
+     * cycle-plus-flick ([InputMode.BOTH], also the fresh-install default in this fork), off
+     * was flick-only. The boolean is still written alongside, so downgrading to a build that
+     * only knows the switch keeps the closest equivalent behaviour.
      */
-    var toggleInput: Boolean
-        get() = prefs.getBoolean(KEY_TOGGLE_INPUT, true)
+    var inputMode: InputMode
+        get() = InputMode.of(
+            prefs.getString(KEY_INPUT_MODE, null),
+            prefs.getBoolean(KEY_TOGGLE_INPUT, true),
+        )
         set(value) {
-            prefs.edit().putBoolean(KEY_TOGGLE_INPUT, value).apply()
+            prefs.edit()
+                .putString(KEY_INPUT_MODE, value.name)
+                .putBoolean(KEY_TOGGLE_INPUT, value.usesToggle)
+                .apply()
             bumpRevision()
         }
 
@@ -130,7 +137,7 @@ class ImeSettings(context: Context) {
      * the next あ starts a new character instead of wrapping back to あ. Without this the cycle
      * only ends on another key, so pausing mid-word and resuming on the same key rewrites the
      * character you just chose. Zero disables the timer, leaving the cursor key as the only
-     * 区切り. Only read while [toggleInput] is on.
+     * 区切り. Only read while the input mode uses toggle.
      */
     var toggleConfirmDelayMs: Int
         get() = coerceToggleConfirmDelayMs(
@@ -195,6 +202,7 @@ class ImeSettings(context: Context) {
         private const val KEY_FLICK_GUIDE = "flick_guide_style"
         private const val KEY_SYMBOL_ALL_DIRECTIONS = "symbol_all_directions"
         private const val KEY_TOGGLE_INPUT = "toggle_input"
+        private const val KEY_INPUT_MODE = "input_mode"
         private const val KEY_TOGGLE_CONFIRM_DELAY_MS = "toggle_confirm_delay_ms"
 
         /** Zero means the toggle cycle never settles by itself. See [toggleConfirmDelayMs]. */

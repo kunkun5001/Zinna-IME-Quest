@@ -50,6 +50,17 @@ class FlickKeyboardView @JvmOverloads constructor(
             invalidate()
         }
 
+    /**
+     * Whether flick directions select anything. Off in toggle-only input mode: every press
+     * resolves to the centre output however far the pointer travels, and no guide is drawn —
+     * the cycle, not the drag, is how the other characters are reached.
+     */
+    var flickEnabled: Boolean = true
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     /** Reused so the preview costs no allocation on a path that redraws as the finger moves. */
     private val previewRect = RectF()
 
@@ -90,7 +101,11 @@ class FlickKeyboardView @JvmOverloads constructor(
      */
     var guideOverflowTop: Float = 0f
 
-    private data class PlacedKey(val spec: KeySpec, val bounds: RectF)
+    /**
+     * A key on screen: [bounds] is the drawn face, [hitBounds] the touch target. The two are
+     * the same rectangle unless the layout adjusts the target with [KeySpec.hitInset].
+     */
+    private data class PlacedKey(val spec: KeySpec, val bounds: RectF, val hitBounds: RectF)
 
     /** State for one finger currently on the keyboard. */
     private class Touch(
@@ -169,10 +184,15 @@ class FlickKeyboardView @JvmOverloads constructor(
             var x = width * (row.padStart / rowWeight)
             for (key in row.keys) {
                 val keyWidth = width * (key.weight / rowWeight)
-                placed += PlacedKey(
-                    key,
-                    RectF(x + gap, y + gap, x + keyWidth - gap, y + rowHeight - gap),
-                )
+                val bounds = RectF(x + gap, y + gap, x + keyWidth - gap, y + rowHeight - gap)
+                val hitBounds = key.hitInset?.let { inset ->
+                    val edges = inset.applyTo(
+                        bounds.left, bounds.top, bounds.right, bounds.bottom,
+                        resources.displayMetrics.density,
+                    )
+                    RectF(edges[0], edges[1], edges[2], edges[3])
+                } ?: bounds
+                placed += PlacedKey(key, bounds, hitBounds)
                 x += keyWidth
             }
             y += rowHeight
@@ -200,7 +220,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.
         for (touch in activeTouches.values) {
-            if (!touch.key.spec.hasFlicks) continue
+            if (!flickEnabled || !touch.key.spec.hasFlicks) continue
             when (guideStyle) {
                 FlickGuideStyle.PREVIEW -> drawFlickPreview(canvas, touch, radius)
                 FlickGuideStyle.DIRECTIONS -> drawFlickGuide(canvas, touch, radius)
@@ -350,7 +370,17 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     private fun onPointerDown(pointerId: Int, x: Float, y: Float) {
-        val key = placedKeys.firstOrNull { it.bounds.contains(x, y) } ?: return
+        // Nearest centre among the targets containing the point, not first match: a target
+        // grown with hitInset overlaps its neighbours, and it should win only the ground it
+        // is actually closest to. With no insets the targets never overlap and this is the
+        // same answer the old first-match gave.
+        val key = placedKeys
+            .filter { it.hitBounds.contains(x, y) }
+            .minByOrNull { placed ->
+                val dx = x - placed.bounds.centerX()
+                val dy = y - placed.bounds.centerY()
+                dx * dx + dy * dy
+            } ?: return
         // A new finger means the previous key is settled; commit it rather than letting a stray
         // move event on the old pointer rewrite it.
         activeTouches.values.forEach { commit(it) }
@@ -391,13 +421,15 @@ class FlickKeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
-    private fun resolveDirection(touch: Touch, x: Float, y: Float): FlickDirection =
-        FlickResolver.resolve(
+    private fun resolveDirection(touch: Touch, x: Float, y: Float): FlickDirection {
+        if (!flickEnabled) return FlickDirection.CENTER
+        return FlickResolver.resolve(
             key = touch.key.spec,
             dx = x - touch.downX,
             dy = y - touch.downY,
             thresholdPx = flickThresholdPx,
         )
+    }
 
     private fun commit(touch: Touch) {
         if (touch.firedOnPress) return

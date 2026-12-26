@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
+import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
@@ -341,7 +342,7 @@ private fun KeyboardCard() {
     var style by remember { mutableStateOf(settings.keyboardStyle) }
     var guide by remember { mutableStateOf(settings.flickGuideStyle) }
     var symbolAllDirections by remember { mutableStateOf(settings.showAllDirectionsOnSymbolPlane) }
-    var toggleInput by remember { mutableStateOf(settings.toggleInput) }
+    var inputMode by remember { mutableStateOf(settings.inputMode) }
     var toggleConfirmDelayMs by remember {
         mutableStateOf(settings.toggleConfirmDelayMs.toFloat())
     }
@@ -375,26 +376,30 @@ private fun KeyboardCard() {
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("トグル入力", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "同じキーを続けて押すと「あ→い→う→え→お」のように文字が切り替わる" +
-                            "携帯入力です。フリックもそのまま使えます。" +
-                            "同じ文字を続けたいときはカーソルキーで区切ってください",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+            Text("トグル／フリック", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "トグルは同じキーを続けて押して「あ→い→う→え→お」と切り替える携帯入力。" +
+                    "フリックは方向に振って選ぶ入力。両方ではどちらも使えます。" +
+                    "同じ文字を続けたいときはカーソルキーで区切ってください",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for ((option, label) in listOf(
+                InputMode.TOGGLE to "トグル",
+                InputMode.FLICK to "フリック",
+                InputMode.BOTH to "両方",
+            )) {
+                val onSelect = {
+                    inputMode = option
+                    settings.inputMode = option
                 }
-                Switch(
-                    checked = toggleInput,
-                    onCheckedChange = {
-                        toggleInput = it
-                        settings.toggleInput = it
-                    },
-                )
+                if (inputMode == option) {
+                    Button(onClick = onSelect, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                } else {
+                    OutlinedButton(
+                        onClick = onSelect,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(label) }
+                }
             }
 
             Text(
@@ -417,7 +422,7 @@ private fun KeyboardCard() {
                 valueRange = ImeSettings.MIN_TOGGLE_CONFIRM_DELAY_MS.toFloat()..
                     ImeSettings.MAX_TOGGLE_CONFIRM_DELAY_MS.toFloat(),
                 steps = 19,
-                enabled = toggleInput,
+                enabled = inputMode.usesToggle,
             )
 
             HorizontalDivider()

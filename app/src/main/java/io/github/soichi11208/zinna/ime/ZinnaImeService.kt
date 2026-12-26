@@ -110,7 +110,7 @@ class ZinnaImeService : InputMethodService() {
     private val toggleConfirmHandler = Handler(Looper.getMainLooper())
     private val toggleConfirmRunnable = Runnable {
         lastTableKey = null
-        if (settings.toggleInput && isComposing) {
+        if (settings.inputMode.usesToggle && isComposing) {
             // A null state here must not go through render(): that path treats it as a lost
             // session and finishes the composition, which a mere timer expiry never warrants.
             session.stopKeyToggling()?.let { render(it) }
@@ -120,7 +120,7 @@ class ZinnaImeService : InputMethodService() {
     private fun restartToggleConfirmTimer() {
         toggleConfirmHandler.removeCallbacks(toggleConfirmRunnable)
         val delayMs = settings.toggleConfirmDelayMs
-        if (settings.toggleInput && delayMs > 0) {
+        if (settings.inputMode.usesToggle && delayMs > 0) {
             toggleConfirmHandler.postDelayed(toggleConfirmRunnable, delayMs.toLong())
         }
     }
@@ -378,7 +378,9 @@ class ZinnaImeService : InputMethodService() {
                 }
             }
         }
-        val stripHeight = (theme.keyHeightDp * 0.8f * resources.displayMetrics.density).toInt()
+        // A full key-height strip: on a Quest panel the candidates are read at arm's length
+        // through a ray, and the old 0.8 factor made them the smallest text on the keyboard.
+        val stripHeight = (theme.keyHeightDp * resources.displayMetrics.density).toInt()
         collapsedStripHeight = stripHeight
 
         val keyboard = FlickKeyboardView(this).apply {
@@ -386,6 +388,7 @@ class ZinnaImeService : InputMethodService() {
             layout = loaded
             guideOverflowTop = stripHeight.toFloat()
             guideStyle = guideStyleFor(loaded)
+            flickEnabled = settings.inputMode.usesFlick
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
         }
 
@@ -410,14 +413,16 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
-     * Material You unless the user has dropped a theme file in.
+     * The Nebia look unless the user has dropped a theme file in.
      *
-     * A user override wins because they asked for it explicitly; otherwise we follow the system
-     * palette, which also means the keyboard tracks light/dark without a setting.
+     * A user override wins because they asked for it explicitly. Otherwise this fork defaults
+     * to its own black-and-purple theme with Quest-sized keys rather than the system palette:
+     * a Quest panel has no wallpaper to derive colours from, and Material You's phone-sized
+     * metrics were the thing being replaced.
      */
     private fun resolveTheme(): KeyboardTheme {
         val base = repository.loadTheme(MaterialYouTheme.ID)
-            ?: MaterialYouTheme.create(this, forceDark = settings.pureBlack)
+            ?: KeyboardTheme.Nebia
         val sized = base.copy(keyHeightDp = base.keyHeightDp * settings.keyHeightScale)
         return if (settings.pureBlack) sized.asPureBlack() else sized
     }
@@ -621,7 +626,7 @@ class ZinnaImeService : InputMethodService() {
      * switches and the guide/space decisions can never disagree about which table is live.
      */
     private fun effectiveInputStyle(style: InputStyle): InputStyle =
-        style.withToggleInput(settings.toggleInput)
+        style.withToggleInput(settings.inputMode.usesToggle)
 
     /**
      * Stops mozc's toggling when the same table key arrives twice in a row.
@@ -643,7 +648,7 @@ class ZinnaImeService : InputMethodService() {
      * toggling, and ending it between presses drops the character back to は.
      */
     private fun endTogglingIfRepeat(tableKey: String) {
-        if (settings.toggleInput) return
+        if (settings.inputMode.usesToggle) return
         if (lastTableKey == tableKey) session.stopKeyToggling()
     }
 
@@ -769,7 +774,7 @@ class ZinnaImeService : InputMethodService() {
         // pending toggle character and nothing else. Sending RIGHT on to mozc as well would
         // move the segment focus, wrapping from the last segment back to the first — the
         // composition appears to jump to its beginning instead of settling.
-        if (settings.toggleInput && delta > 0 && isComposing) {
+        if (settings.inputMode.usesToggle && delta > 0 && isComposing) {
             session.stopKeyToggling()?.let { render(it) }
             return
         }

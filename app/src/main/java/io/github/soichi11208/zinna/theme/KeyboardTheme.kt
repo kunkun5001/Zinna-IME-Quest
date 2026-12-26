@@ -52,20 +52,35 @@ data class KeyboardTheme(
     )
 
     companion object {
-        val Default = KeyboardTheme(
-            id = "default-dark",
-            label = "Default Dark",
-            backgroundColor = Color.parseColor("#1B1C1E"),
-            keyColor = Color.parseColor("#2E3033"),
-            keyPressedColor = Color.parseColor("#4A4D52"),
-            modifierKeyColor = Color.parseColor("#232528"),
-            labelColor = Color.parseColor("#ECEDEE"),
-            flickGuideColor = Color.parseColor("#3D6BD6"),
-            flickGuideLabelColor = Color.parseColor("#D6DEF0"),
+        /**
+         * This fork's default look: black and purple, sized for a Quest panel.
+         *
+         * Keys are taller, further apart and more rounded than the phone defaults upstream
+         * shipped, and they are filled rather than flat — with a controller ray the key face
+         * is the target, and a bare label gives the eye nothing to aim at. The gap between
+         * faces is what keeps a near-miss from reading as a hit on the neighbour.
+         */
+        val Nebia = KeyboardTheme(
+            id = "nebia",
+            label = "ネビア",
+            backgroundColor = Color.parseColor("#14101D"),
+            keyColor = Color.parseColor("#2E2450"),
+            keyPressedColor = Color.parseColor("#7C5CFF"),
+            modifierKeyColor = Color.parseColor("#241C3D"),
+            labelColor = Color.parseColor("#ECE7F5"),
+            flickGuideColor = Color.parseColor("#7C5CFF"),
+            flickGuideLabelColor = Color.parseColor("#D9D0FF"),
             flickGuideSelectedLabelColor = Color.parseColor("#FFFFFF"),
-            candidateBackgroundColor = Color.parseColor("#1B1C1E"),
-            candidateTextColor = Color.parseColor("#ECEDEE"),
+            candidateBackgroundColor = Color.parseColor("#1E1830"),
+            candidateTextColor = Color.parseColor("#ECE7F5"),
+            keyHeightDp = 60f,
+            keyGapDp = 5f,
+            keyCornerRadiusDp = 18f,
+            labelSizeSp = 21f,
+            flatKeys = false,
         )
+
+        val Default = Nebia
 
         val Light = Default.copy(
             id = "default-light",

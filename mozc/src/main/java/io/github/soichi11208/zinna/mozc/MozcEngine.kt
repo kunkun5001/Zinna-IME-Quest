@@ -106,6 +106,11 @@ class MozcEngine private constructor() {
         /** Where mozc keeps everything it learns, under the app's own files directory. */
         internal const val PROFILE_DIR = "mozc"
 
+        /** Flag file the settings screen drops to request learning-data deletion. */
+        const val CLEAR_LEARNING_FLAG = "clear_learning_pending"
+
+        private const val HISTORY_FILE = ".history.db"
+
         @Volatile
         private var instance: MozcEngine? = null
 
@@ -138,6 +143,18 @@ class MozcEngine private constructor() {
             }
 
             val profileDir = File(context.filesDir, PROFILE_DIR).apply { mkdirs() }
+
+            // Staged learning-data deletion, requested from settings. It has to happen
+            // here, before onPostLoad opens the history: while the engine is running it
+            // holds the database open and writes it back on its own schedule, so deleting
+            // the file under it would simply be undone. Only the conversion history goes;
+            // the user dictionary is the user's own words, not learning.
+            val clearFlag = File(context.filesDir, CLEAR_LEARNING_FLAG)
+            if (clearFlag.isFile) {
+                clearFlag.delete()
+                File(profileDir, HISTORY_FILE).delete()
+                Log.i(TAG, "conversion learning history cleared at user request")
+            }
             val dataFile = extractDataFile(context) ?: return null
 
             // Before the key is installed and long before the engine opens anything: a restore

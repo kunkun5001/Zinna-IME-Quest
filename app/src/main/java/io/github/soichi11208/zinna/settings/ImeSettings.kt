@@ -49,6 +49,20 @@ class ImeSettings(context: Context) {
         set(value) = prefs.edit().putFloat(KEY_BACKGROUND_OPACITY, value.coerceIn(0f, 1f)).apply()
 
     /**
+     * How opaque the key faces are, multiplied into the theme's key colours.
+     *
+     * Opaque keys hide a background image completely — it only showed in the gaps. Slightly
+     * translucent by default so the image reads through the keys while labels stay fully
+     * opaque; the floor keeps the key faces visible enough to aim a ray at.
+     */
+    var keyOpacity: Float
+        get() = coerceKeyOpacity(prefs.getFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY))
+        set(value) {
+            prefs.edit().putFloat(KEY_KEY_OPACITY, coerceKeyOpacity(value)).apply()
+            bumpRevision()
+        }
+
+    /**
      * Multiplier on the theme's key height.
      *
      * A scale rather than an absolute height so it composes with whatever theme is active instead
@@ -214,6 +228,7 @@ class ImeSettings(context: Context) {
         private const val KEY_LEGACY_MODEL_REMOVED = "legacy_model_removed"
         private const val KEY_PURE_BLACK = "pure_black"
         private const val KEY_BACKGROUND_OPACITY = "background_opacity"
+        private const val KEY_KEY_OPACITY = "key_opacity"
         private const val KEY_REVISION = "revision"
         const val BACKGROUND_DIR = "backgrounds"
         private const val BACKGROUND_FILE = "keyboard_background"
@@ -236,9 +251,16 @@ class ImeSettings(context: Context) {
             value.coerceIn(MIN_TOGGLE_CONFIRM_DELAY_MS, MAX_TOGGLE_CONFIRM_DELAY_MS)
 
         const val DEFAULT_BACKGROUND_OPACITY = 0.45f
+        const val DEFAULT_KEY_OPACITY = 0.85f
+        const val MIN_KEY_OPACITY = 0.3f
+        const val MAX_KEY_OPACITY = 1.0f
+
+        /** Clamps a stored or slider-supplied key opacity into the supported range. */
+        fun coerceKeyOpacity(value: Float): Float =
+            value.coerceIn(MIN_KEY_OPACITY, MAX_KEY_OPACITY)
         const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
         const val MIN_KEY_HEIGHT_SCALE = 0.7f
-        const val MAX_KEY_HEIGHT_SCALE = 2.2f
+        const val MAX_KEY_HEIGHT_SCALE = 1.65f
 
         const val DEFAULT_KEYBOARD_WIDTH_SCALE = 0.75f
         const val MIN_KEYBOARD_WIDTH_SCALE = 0.5f

@@ -435,7 +435,8 @@ class ZinnaImeService : InputMethodService() {
         val base = repository.loadTheme(MaterialYouTheme.ID)
             ?: KeyboardTheme.Nebia
         val sized = base.copy(keyHeightDp = base.keyHeightDp * settings.keyHeightScale)
-        return if (settings.pureBlack) sized.asPureBlack() else sized
+        val coloured = if (settings.pureBlack) sized.asPureBlack() else sized
+        return coloured.withKeyOpacity(settings.keyOpacity)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {

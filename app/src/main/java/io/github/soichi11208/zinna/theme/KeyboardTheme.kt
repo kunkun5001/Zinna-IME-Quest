@@ -39,6 +39,19 @@ data class KeyboardTheme(
     val flatKeys: Boolean = true,
 ) {
     /**
+     * Key faces at [opacity], multiplied into whatever alpha the theme colours already carry.
+     *
+     * Only the faces go translucent — labels, guide text and candidate text keep their alpha,
+     * so a background image shows through the keys without washing out what is written on them.
+     * The candidate strip's mic button and highlight draw with the key colours, so they follow.
+     */
+    fun withKeyOpacity(opacity: Float): KeyboardTheme = copy(
+        keyColor = keyColor.withAlphaScaledBy(opacity),
+        keyPressedColor = keyPressedColor.withAlphaScaledBy(opacity),
+        modifierKeyColor = modifierKeyColor.withAlphaScaledBy(opacity),
+    )
+
+    /**
      * True-black variant for OLED panels, where a black pixel is an unlit pixel.
      *
      * Only the large flat areas go to black — key press feedback and labels keep the source
@@ -97,4 +110,10 @@ data class KeyboardTheme(
             candidateTextColor = Color.parseColor("#1B1C1E"),
         )
     }
+}
+
+/** This colour with its alpha multiplied by [factor], clamped to the byte range. */
+private fun Int.withAlphaScaledBy(factor: Float): Int {
+    val alpha = (Color.alpha(this) * factor).toInt().coerceIn(0, 255)
+    return Color.argb(alpha, Color.red(this), Color.green(this), Color.blue(this))
 }

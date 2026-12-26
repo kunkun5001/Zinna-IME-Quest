@@ -557,6 +557,7 @@ private fun AppearanceCard() {
 
     var pureBlack by remember { mutableStateOf(settings.pureBlack) }
     var opacity by remember { mutableStateOf(settings.backgroundOpacity) }
+    var keyOpacity by remember { mutableStateOf(settings.keyOpacity) }
     var hasImage by remember { mutableStateOf(settings.backgroundImage != null) }
 
     val pickImage = rememberLauncherForActivityResult(
@@ -628,6 +629,21 @@ private fun AppearanceCard() {
                     valueRange = 0f..1f,
                 )
             }
+
+            Text(
+                "キー不透明度  ${(keyOpacity * 100).toInt()}%",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "下げると背景画像がキー越しに透けます",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = keyOpacity,
+                onValueChange = { keyOpacity = it },
+                onValueChangeFinished = { settings.keyOpacity = keyOpacity },
+                valueRange = ImeSettings.MIN_KEY_OPACITY..ImeSettings.MAX_KEY_OPACITY,
+            )
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
+import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import java.io.File
@@ -82,7 +83,8 @@ class ImeSettings(context: Context) {
             .apply()
 
     /**
-     * Fraction of the IME window's width the keyboard panel occupies, centred.
+     * Fraction of the IME window's width the keyboard panel occupies, placed
+     * according to [keyboardAlignment] (centred by default).
      *
      * A phone keyboard wants the full width; a Quest panel does not. The IME window there is
      * far wider than a 12-key layout needs, so at full width the keys stretch into long bars
@@ -98,6 +100,21 @@ class ImeSettings(context: Context) {
             prefs.edit()
                 .putFloat(KEY_WIDTH_SCALE, coerceKeyboardWidthScale(value))
                 .apply()
+            bumpRevision()
+        }
+
+    /**
+     * Which side of the IME window the [keyboardWidthScale] panel hugs.
+     *
+     * Centre is the long-standing behaviour and the default. Left/right exist for
+     * one-handed reach on a wide Quest panel: at 75% width the spare quarter all
+     * lands on the opposite side instead of splitting into two unusable margins.
+     * Stored by name like the other enums, unreadable values fall back to centre.
+     */
+    var keyboardAlignment: KeyboardAlignment
+        get() = KeyboardAlignment.of(prefs.getString(KEY_KEYBOARD_ALIGNMENT, null))
+        set(value) {
+            prefs.edit().putString(KEY_KEYBOARD_ALIGNMENT, value.name).apply()
             bumpRevision()
         }
 
@@ -308,6 +325,54 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
+    /**
+     * Gboard-style sentence spacing on the ascii planes (qwerty and 12-key).
+     *
+     * Two behaviours share the one switch, as they do in Gboard: pressing space
+     * twice right after a word replaces the pair with ". ", and typing sentence
+     * punctuation (. , ! ? : ;) appends a space after it. Off by default — both
+     * rewrite what was typed, which is only welcome when asked for. The kana
+     * planes never see it; Japanese punctuation takes no following space.
+     */
+    var doubleSpacePeriod: Boolean
+        get() = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DOUBLE_SPACE_PERIOD, value).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Show the long-press symbol as a small sub-label on qwerty letter keys.
+     *
+     * Display only: turning it off hides the hint, the long-press itself keeps
+     * typing the symbol. On by default because an invisible long-press is one
+     * nobody finds.
+     */
+    var showQwertyLongPressHints: Boolean
+        get() = prefs.getBoolean(KEY_QWERTY_LONG_PRESS_HINTS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_QWERTY_LONG_PRESS_HINTS, value).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Text shortcuts: a short reading that offers a canned phrase as a candidate.
+     *
+     * Kept here rather than in the mozc user dictionary on purpose. The
+     * dictionary feeds conversion (reading → word, with part of speech and
+     * learning); a shortcut is a plain expansion the service injects into the
+     * candidate strip itself, so it can hold newlines and punctuation the
+     * dictionary would mangle, and it never teaches mozc anything. Stored in
+     * this preferences file, so profile backup carries it along for free.
+     * See [encodeTextShortcuts] for the on-disk form.
+     */
+    var textShortcuts: List<TextShortcut>
+        get() = decodeTextShortcuts(prefs.getString(KEY_TEXT_SHORTCUTS, null))
+        set(value) {
+            prefs.edit().putString(KEY_TEXT_SHORTCUTS, encodeTextShortcuts(value)).apply()
+            bumpRevision()
+        }
+
     /** Toolbar item ids shown on the idle strip, in order. See ToolbarItems in the service. */
     var toolbarItems: List<String>
         get() = prefs.getString(KEY_TOOLBAR_ITEMS, null)
@@ -325,6 +390,29 @@ class ImeSettings(context: Context) {
             prefs.edit().putBoolean(KEY_CLIPBOARD_POPUP, value).apply()
             bumpRevision()
         }
+
+    /**
+     * Emoji picked from the emoji panel, most recent first.
+     *
+     * Stored newline-joined: an emoji can contain ZWJ sequences and variation selectors,
+     * but never a newline, so no escaping is needed. This is panel data rather than a
+     * view setting, yet recording still bumps the revision like every other write here;
+     * the service notes the new revision so picking an emoji does not rebuild the view.
+     */
+    val recentEmojis: List<String>
+        get() = prefs.getString(KEY_RECENT_EMOJIS, null)
+            ?.split("\n")?.filter { it.isNotEmpty() }?.distinct()
+            ?.take(MAX_RECENT_EMOJIS)
+            ?: emptyList()
+
+    /** Moves [emoji] to the front of [recentEmojis], dropping the oldest past the cap. */
+    fun recordRecentEmoji(emoji: String) {
+        if (emoji.isBlank()) return
+        prefs.edit()
+            .putString(KEY_RECENT_EMOJIS, updatedRecentEmojis(recentEmojis, emoji).joinToString("\n"))
+            .apply()
+        bumpRevision()
+    }
 
     /** Vibration strength 0-100; 0 turns key vibration off. */
     var hapticStrength: Int
@@ -404,9 +492,32 @@ class ImeSettings(context: Context) {
         private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
         private const val KEY_STRIP_VOICE_QUESTION = "strip_voice_question"
         private const val KEY_QWERTY_NUMBER_ROW = "qwerty_number_row"
+        private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+        private const val KEY_QWERTY_LONG_PRESS_HINTS = "qwerty_long_press_hints"
+        private const val KEY_TEXT_SHORTCUTS = "text_shortcuts"
+        private const val KEY_KEYBOARD_ALIGNMENT = "keyboard_alignment"
         private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
         private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
+        private const val KEY_RECENT_EMOJIS = "recent_emojis"
         val DEFAULT_TOOLBAR_ITEMS = listOf("clipboard", "undo", "settings", "symbols")
+
+        /** How many picked emoji the panel's 最近 tab remembers. */
+        const val MAX_RECENT_EMOJIS = 32
+
+        /**
+         * [current] with [emoji] moved to the front, capped at [limit].
+         *
+         * Pure so the ordering rules can be tested without SharedPreferences.
+         */
+        fun updatedRecentEmojis(
+            current: List<String>,
+            emoji: String,
+            limit: Int = MAX_RECENT_EMOJIS,
+        ): List<String> {
+            val kept = current.filter { it.isNotBlank() && it != emoji }
+            val updated = if (emoji.isBlank()) kept else listOf(emoji) + kept
+            return updated.distinct().take(limit.coerceAtLeast(0))
+        }
 
         /** Zero means the toggle cycle never settles by itself. See [toggleConfirmDelayMs]. */
         const val MIN_TOGGLE_CONFIRM_DELAY_MS = 0

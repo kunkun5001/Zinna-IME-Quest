@@ -11,6 +11,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.Gravity
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
@@ -59,7 +60,9 @@ import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.settings.SettingsActivity
 import io.github.soichi11208.zinna.settings.SpaceKeyBehavior
+import io.github.soichi11208.zinna.settings.TextShortcut
 import io.github.soichi11208.zinna.settings.UserDictionaryActivity
+import io.github.soichi11208.zinna.settings.matchingTextShortcuts
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
@@ -103,8 +106,9 @@ class ZinnaImeService : InputMethodService() {
     private val clipboardPoller = Executors.newSingleThreadScheduledExecutor()
     private var clipboardPollingActive = false
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (clipboard.record(clipboardManager)) {
-            onNewClip()
+        val entry = ClipboardHistory.readEntry(clipboardManager)
+        if (entry != null && clipboard.add(entry)) {
+            onNewClip(entry)
             refreshClipboardDisplay()
         }
     }
@@ -112,6 +116,34 @@ class ZinnaImeService : InputMethodService() {
     /** Full-panel overlay (toolbar menu / clipboard / phrases) replacing the keys. */
     private var overlayView: LinearLayout? = null
     private var overlayOpen = false
+
+    /**
+     * Secret mode: learning paused for now, whatever the setting says.
+     *
+     * Deliberately only a field of the service — not persisted, and separate from
+     * [ImeSettings.learningEnabled] — so it clears when the IME process restarts and
+     * toggling it never rewrites the user's standing preference. See
+     * [effectiveLearningEnabled] for how the two combine.
+     */
+    private var secretMode = false
+
+    /** Pushes the combined learning state into mozc. The only writer of that flag. */
+    private fun applyLearningSetting() {
+        session.learningEnabled =
+            effectiveLearningEnabled(settings.learningEnabled, secretMode)
+    }
+
+    private fun toggleSecretMode() {
+        secretMode = !secretMode
+        applyLearningSetting()
+        // Mid-composition the strip belongs to the candidates; the label there would
+        // cost the user the list they are reading. The message still shows either way.
+        if (!isComposing) showIdleActions()
+        showVoiceMessage(
+            if (secretMode) "シークレットモード ON（学習を一時停止）"
+            else "シークレットモード OFF"
+        )
+    }
 
     /** Newest clipping popped up on the idle strip for a one-tap paste, Gboard-style. */
     private var popupEntry: ClipboardHistory.Entry? = null
@@ -122,9 +154,11 @@ class ZinnaImeService : InputMethodService() {
     }
     private var inputViewShown = false
 
-    private fun onNewClip() {
+    private fun onNewClip(entry: ClipboardHistory.Entry) {
         if (!settings.clipboardPopup || !inputViewShown) return
-        popupEntry = clipboard.items().firstOrNull() ?: return
+        // The entry just copied, not items().first(): pinned entries sit above the
+        // history there, and the popup must offer the new clipping, not a pin.
+        popupEntry = entry
         popupHandler.removeCallbacks(clearPopup)
         popupHandler.postDelayed(clearPopup, CLIP_POPUP_MS)
     }
@@ -141,6 +175,28 @@ class ZinnaImeService : InputMethodService() {
 
     /** The table key the previous keystroke sent, for [endTogglingIfRepeat]. */
     private var lastTableKey: String? = null
+
+    /**
+     * When the last space landed right after a word on an ascii plane, for
+     * double-space-to-period; 0 when no such space is pending. Any non-space
+     * key clears it, and [tryDoubleSpacePeriod] additionally requires the
+     * press to fall inside a short window, so an old "word " the cursor
+     * happens to sit after never converts.
+     */
+    private var lastWordSpaceAtMs = 0L
+
+    /** Text shortcuts, re-read only when the settings revision moves. */
+    private var shortcutCacheRevision = Int.MIN_VALUE
+    private var shortcutCache: List<TextShortcut> = emptyList()
+
+    private fun textShortcuts(): List<TextShortcut> {
+        val revision = settings.revision
+        if (revision != shortcutCacheRevision) {
+            shortcutCache = settings.textShortcuts
+            shortcutCacheRevision = revision
+        }
+        return shortcutCache
+    }
 
     /**
      * Settles a pending toggle character after [ImeSettings.toggleConfirmDelayMs] of quiet.
@@ -368,7 +424,7 @@ class ZinnaImeService : InputMethodService() {
             val entry = ClipboardHistory.readEntry(manager)
             if (entry != null) clipboardUiHandler.post {
                 if (clipboardPollingActive && clipboard.add(entry)) {
-                    onNewClip()
+                    onNewClip(entry)
                     refreshClipboardDisplay()
                 }
             }
@@ -450,6 +506,7 @@ class ZinnaImeService : InputMethodService() {
             flickEnabled = settings.inputMode.usesFlick
             flickThresholdDp = settings.flickThresholdDp
             longPressMs = settings.longPressMs.toLong()
+            showLongPressHints = settings.showQwertyLongPressHints
             repeatIntervalMs = settings.repeatIntervalMs.toLong()
             hapticStrength = settings.hapticStrength
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
@@ -484,12 +541,15 @@ class ZinnaImeService : InputMethodService() {
         stripContent = StripContent.IDLE_ACTIONS
         keyboardView = keyboard
         builtFromRevision = settings.revision
-        session.learningEnabled = settings.learningEnabled
+        applyLearningSetting()
         loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
-        // The panel sits centred at a fraction of the window width rather than stretched
-        // across it. The candidate strip is inside the panel, so the voice-minimised bar
+        // The panel sits at a fraction of the window width, aligned as the
+        // user chose (centred by default), rather than stretched across it.
+        // The candidate strip is inside the panel, so the voice-minimised bar
         // follows the same width without any special casing.
-        return CenteredWidthLayout(this, settings.keyboardWidthScale).apply {
+        return CenteredWidthLayout(
+            this, settings.keyboardWidthScale, settings.keyboardAlignment,
+        ).apply {
             addView(root)
         }
     }
@@ -517,9 +577,13 @@ class ZinnaImeService : InputMethodService() {
         if (settings.revision != builtFromRevision) {
             setInputView(onCreateInputView())
         }
+        // The learning setting may have been flipped in SettingsActivity without a
+        // rebuild being due for any other reason; secret mode still ANDs over it.
+        applyLearningSetting()
         if (!restarting) session.resetContext()
         cancelToggleConfirmTimer()
         lastTableKey = null
+        lastWordSpaceAtMs = 0L
         clientContextValid = false
         isComposing = false
         // Also capture the current clip in case it changed while this service was not running.
@@ -618,14 +682,21 @@ class ZinnaImeService : InputMethodService() {
         if (output.action !is KeyAction.Input && output.action !is KeyAction.ModifyChar) {
             cancelToggleConfirmTimer()
         }
+        // Only a space press may complete a double-space; anything else
+        // typed in between means the two spaces were never a pair.
+        if (output.action !is KeyAction.Space) lastWordSpaceAtMs = 0L
         when (val action = output.action) {
             is KeyAction.Input -> {
-                refreshClientContext()
-                val text = autoCapitalized(action.text)
-                endTogglingIfRepeat(text)
-                render(session.sendText(text))
-                lastTableKey = text
-                restartToggleConfirmTimer()
+                if (tryAutoSpacePunctuation(action.text)) {
+                    lastTableKey = null
+                } else {
+                    refreshClientContext()
+                    val text = autoCapitalized(action.text)
+                    endTogglingIfRepeat(text)
+                    render(session.sendText(text))
+                    lastTableKey = text
+                    restartToggleConfirmTimer()
+                }
             }
 
             // The dakuten/small-kana cycle is a table entry, not a session command: mozc's flick
@@ -776,8 +847,43 @@ class ZinnaImeService : InputMethodService() {
      * first means the symbol lands after the kana rather than in the middle of it.
      */
     private fun handleSymbol(text: String) {
+        // Sentence punctuation on an ascii plane may take a following space
+        // (doubleSpacePeriod). Decided before submitting, while the
+        // composition still says what character the symbol follows.
+        val autoSpace = settings.doubleSpacePeriod &&
+            isAsciiPlaneLayout(layout?.id) &&
+            shouldAutoSpaceAfterPunctuation(text, precedingChar())
         if (isComposing) render(session.submit())
-        currentInputConnection?.commitText(text, 1)
+        currentInputConnection?.commitText(if (autoSpace) "$text " else text, 1)
+        if (autoSpace) clientContextValid = false
+    }
+
+    /** The character the next commit would follow: composition first, then editor. */
+    private fun precedingChar(): Char? =
+        if (isComposing) {
+            lastState?.preedit?.lastOrNull()
+        } else {
+            currentInputConnection?.getTextBeforeCursor(1, 0)?.lastOrNull()
+        }
+
+    /**
+     * Sentence punctuation typed through mozc on an ascii plane (the 12-key
+     * plane's . , ! ? flicks), when the spacing setting wants a space after
+     * it. Committed directly like a symbol — settling the composition first —
+     * rather than fed to mozc, which would keep it in the preedit where no
+     * following space can be attached. Returns false when the key should
+     * take the ordinary mozc path: setting off, kana/symbol plane, not
+     * sentence punctuation, or a number being written (3.14).
+     */
+    private fun tryAutoSpacePunctuation(text: String): Boolean {
+        if (!settings.doubleSpacePeriod) return false
+        if (!isAsciiPlaneLayout(layout?.id)) return false
+        if (!shouldAutoSpaceAfterPunctuation(text, precedingChar())) return false
+        cancelToggleConfirmTimer()
+        if (isComposing) render(session.submit())
+        currentInputConnection?.commitText("$text ", 1)
+        clientContextValid = false
+        return true
     }
 
     /**
@@ -787,6 +893,54 @@ class ZinnaImeService : InputMethodService() {
      * insert. Rendering that response alone would silently swallow the keystroke.
      */
     private fun handleSpace() {
+        if (tryDoubleSpacePeriod()) return
+        insertSpace()
+        armDoubleSpacePeriod()
+    }
+
+    /**
+     * The second of two quick spaces after a word becomes ". ", Gboard-style.
+     *
+     * Never while composing: the first space settles an ascii composition, so
+     * a composition still standing at the second press means mozc is doing
+     * something the rewrite should not second-guess. The kana planes are
+     * excluded by layout, so 日本語の空白 never grows a period.
+     */
+    private fun tryDoubleSpacePeriod(): Boolean {
+        if (!settings.doubleSpacePeriod) return false
+        if (!isAsciiPlaneLayout(layout?.id) || isComposing) return false
+        val last = lastWordSpaceAtMs
+        lastWordSpaceAtMs = 0L
+        if (last == 0L) return false
+        if (android.os.SystemClock.uptimeMillis() - last > DOUBLE_SPACE_WINDOW_MS) {
+            return false
+        }
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(4, 0)?.toString()
+        if (!shouldDoubleSpacePeriod(before)) return false
+        ic.deleteSurroundingText(1, 0)
+        ic.commitText(". ", 1)
+        clientContextValid = false
+        return true
+    }
+
+    /** Notes a just-inserted "word " so the next space can become the period. */
+    private fun armDoubleSpacePeriod() {
+        lastWordSpaceAtMs =
+            if (settings.doubleSpacePeriod &&
+                isAsciiPlaneLayout(layout?.id) &&
+                !isComposing &&
+                shouldDoubleSpacePeriod(
+                    currentInputConnection?.getTextBeforeCursor(4, 0)?.toString()
+                )
+            ) {
+                android.os.SystemClock.uptimeMillis()
+            } else {
+                0L
+            }
+    }
+
+    private fun insertSpace() {
         if (settings.spaceKeyBehavior == SpaceKeyBehavior.SPACE) {
             if (isComposing) render(session.submit())
             val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }
@@ -1040,12 +1194,36 @@ class ZinnaImeService : InputMethodService() {
         isComposing = state.hasComposition
         lastState = state
 
-        if (state.candidates.isEmpty()) {
+        // Text shortcuts ride at the head of the strip when the composition
+        // is exactly a registered reading. Negative ids mark them as ours:
+        // onCandidateSelected commits those verbatim instead of asking mozc
+        // to select (and learn from) a candidate it never made. An expansion
+        // mozc already offers is not duplicated.
+        val shortcutCandidates = if (state.hasComposition) {
+            matchingTextShortcuts(textShortcuts(), state.preedit)
+                .filter { shortcut ->
+                    state.candidates.none { it.text == shortcut.expansion }
+                }
+                .mapIndexed { index, shortcut ->
+                    MozcSession.Candidate(id = -(index + 1), text = shortcut.expansion)
+                }
+        } else {
+            emptyList()
+        }
+        val candidates = shortcutCandidates + state.candidates
+        if (candidates.isEmpty()) {
             candidateView?.expanded = false
             showIdleActions()
         } else {
             stripContent = StripContent.CANDIDATES
-            candidateView?.setCandidates(state.candidates, state.focusedCandidateIndex)
+            candidateView?.setCandidates(
+                candidates,
+                if (state.focusedCandidateIndex >= 0) {
+                    state.focusedCandidateIndex + shortcutCandidates.size
+                } else {
+                    -1
+                },
+            )
         }
     }
 
@@ -1074,11 +1252,12 @@ class ZinnaImeService : InputMethodService() {
      * Commits a candidate the user tapped.
      *
      * mozc's candidates are selected by id so it can learn from the choice. Anything with an id we
-     * made up is not mozc's to select, so it is committed as plain text after telling mozc to
-     * finish what it was composing.
+     * made up (a text shortcut's negative id) is not mozc's to select, so it is committed as
+     * plain text after telling mozc to finish what it was composing.
      */
     private fun onCandidateSelected(candidate: MozcSession.Candidate) {
         cancelToggleConfirmTimer()
+        lastWordSpaceAtMs = 0L
         candidateView?.expanded = false
         if (candidate.id >= 0) {
             render(session.selectCandidate(candidate.id))
@@ -1091,11 +1270,19 @@ class ZinnaImeService : InputMethodService() {
         showIdleActions()
     }
 
-    /** One toolbar/menu entry. [id] is what [ImeSettings.toolbarItems] stores. */
+    /**
+     * One toolbar/menu entry. [id] is what [ImeSettings.toolbarItems] stores.
+     *
+     * [selected] marks a toggle that is currently on (secret mode): the menu chip takes
+     * the pressed-key colour, and the label itself carries the state for the strip.
+     * Items absent from the stored toolbar list live in the menu only, so adding an
+     * item here never rearranges an existing user's toolbar.
+     */
     private class ToolbarItem(
         val id: String,
         val label: String,
         val iconRes: Int = 0,
+        val selected: Boolean = false,
         val run: () -> Unit,
     )
 
@@ -1110,6 +1297,13 @@ class ZinnaImeService : InputMethodService() {
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
         },
         ToolbarItem("phrases", "定型文") { showPhrasesPanel() },
+        ToolbarItem("emoji", "😀 絵文字") { showEmojiPanel() },
+        ToolbarItem("kaomoji", "(^^) 顔文字") { showKaomojiPanel() },
+        ToolbarItem(
+            "secret",
+            if (secretMode) "🔒 シークレット ON" else "🔓 シークレット OFF",
+            selected = secretMode,
+        ) { toggleSecretMode() },
         ToolbarItem("voice", "音声", R.drawable.ic_mic) { onMicButton() },
         ToolbarItem("dictionary", "辞書") {
             runCatching {
@@ -1140,6 +1334,13 @@ class ZinnaImeService : InputMethodService() {
                 pasteEntry(entry)
             }
         }
+        // Secret mode must be visible even when its toggle is not on the toolbar —
+        // learning being silently off is exactly the state that needs announcing.
+        // Tapping the notice turns it off. Skipped when the toggle itself is already
+        // on the strip, where its ON label says the same thing.
+        if (secretMode && "secret" !in settings.toolbarItems) {
+            actions += CandidateStripView.Action("🔒 学習停止中") { toggleSecretMode() }
+        }
         val byId = toolbarItems().associateBy { it.id }
         for (id in settings.toolbarItems) {
             val item = byId[id] ?: continue
@@ -1152,13 +1353,23 @@ class ZinnaImeService : InputMethodService() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun overlayChip(label: String, selected: Boolean, onTap: () -> Unit): TextView =
+    private fun overlayChip(
+        label: String,
+        selected: Boolean,
+        textSizeSp: Float? = null,
+        horizontalPaddingDp: Int = 18,
+        verticalPaddingDp: Int = 14,
+        onTap: () -> Unit,
+    ): TextView =
         TextView(this).apply {
             text = label
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp ?: theme.labelSizeSp)
             setTextColor(theme.candidateTextColor)
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setPadding(
+                dp(horizontalPaddingDp), dp(verticalPaddingDp),
+                dp(horizontalPaddingDp), dp(verticalPaddingDp),
+            )
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
                 setColor(if (selected) theme.keyPressedColor else theme.keyColor)
@@ -1213,14 +1424,14 @@ class ZinnaImeService : InputMethodService() {
         if (stripContent == StripContent.CLIPBOARD) showIdleActions()
     }
 
-    private fun chipGrid(chips: List<TextView>): View {
+    private fun chipGrid(chips: List<TextView>, columns: Int = 3): View {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(12))
         }
         var row: LinearLayout? = null
         chips.forEachIndexed { index, chip ->
-            if (index % 3 == 0) {
+            if (index % columns == 0) {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 column.addView(row)
             }
@@ -1229,6 +1440,18 @@ class ZinnaImeService : InputMethodService() {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
             )
+        }
+        // Pad a short last row so its chips keep the same width as every other row
+        // instead of stretching across the panel (very visible in a 6-wide emoji grid).
+        val remainder = if (columns > 0) chips.size % columns else 0
+        if (remainder != 0) {
+            repeat(columns - remainder) {
+                row?.addView(
+                    View(this),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
+                )
+            }
         }
         return ScrollView(this).apply { addView(column) }
     }
@@ -1253,7 +1476,7 @@ class ZinnaImeService : InputMethodService() {
             } else {
                 item.label
             }
-            overlayChip(label, menuEditMode && onToolbar) {
+            overlayChip(label, (menuEditMode && onToolbar) || item.selected) {
                 if (menuEditMode) {
                     if (onToolbar) chosen.remove(item.id) else chosen.add(item.id)
                     settings.toolbarItems = chosen
@@ -1285,6 +1508,144 @@ class ZinnaImeService : InputMethodService() {
         showOverlay("定型文", null, chipGrid(chips))
     }
 
+    /** The tab each panel was last left on, remembered for the life of the service. */
+    private var emojiTabLabel = "顔"
+    private var kaomojiTabLabel = KaomojiCatalog.categories.first().label
+
+    private fun showEmojiPanel() {
+        val categories = listOf(PanelCategory("最近", settings.recentEmojis)) +
+            EmojiCatalog.categories
+        if (categories.none { it.label == emojiTabLabel }) emojiTabLabel = "顔"
+        showCategorizedPanel(
+            title = "絵文字",
+            categories = categories,
+            selectedLabel = emojiTabLabel,
+            columns = 6,
+            chipTextSizeSp = theme.labelSizeSp + 10f,
+            emptyMessage = "最近使った絵文字はまだありません",
+            onSelectCategory = { label ->
+                emojiTabLabel = label
+                showEmojiPanel()
+            },
+            onPick = { emoji ->
+                insertPanelText(emoji)
+                settings.recordRecentEmoji(emoji)
+                // Recording bumps the settings revision; noting it here keeps the next
+                // input session from rebuilding the whole view over one picked emoji.
+                builtFromRevision = settings.revision
+                // On the 最近 tab the pick just moved to the front; redraw to show it.
+                if (emojiTabLabel == "最近") showEmojiPanel()
+            },
+        )
+    }
+
+    private fun showKaomojiPanel() {
+        if (KaomojiCatalog.categories.none { it.label == kaomojiTabLabel }) {
+            kaomojiTabLabel = KaomojiCatalog.categories.first().label
+        }
+        showCategorizedPanel(
+            title = "顔文字",
+            categories = KaomojiCatalog.categories,
+            selectedLabel = kaomojiTabLabel,
+            columns = 2,
+            chipTextSizeSp = theme.labelSizeSp,
+            emptyMessage = "顔文字はありません",
+            onSelectCategory = { label ->
+                kaomojiTabLabel = label
+                showKaomojiPanel()
+            },
+            onPick = { kaomoji -> insertPanelText(kaomoji) },
+        )
+    }
+
+    /**
+     * Category tabs over a chip grid, shared by the emoji and kaomoji panels.
+     *
+     * Picking an item leaves the panel open — emoji especially are picked several at a
+     * time — so closing stays with the header's ✕, as in the other overlays.
+     */
+    private fun showCategorizedPanel(
+        title: String,
+        categories: List<PanelCategory>,
+        selectedLabel: String,
+        columns: Int,
+        chipTextSizeSp: Float,
+        emptyMessage: String,
+        onSelectCategory: (String) -> Unit,
+        onPick: (String) -> Unit,
+    ) {
+        val selected = categories.firstOrNull { it.label == selectedLabel }
+            ?: categories.first()
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        var selectedTab: TextView? = null
+        for (category in categories) {
+            val tab = overlayChip(
+                category.label,
+                category.label == selected.label,
+                horizontalPaddingDp = 14,
+                verticalPaddingDp = 10,
+            ) { onSelectCategory(category.label) }
+            if (category.label == selected.label) selectedTab = tab
+            tabRow.addView(
+                tab,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
+            )
+        }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabRow)
+        }
+        content.addView(tabScroll)
+        // The panel is rebuilt on every tab switch, which would otherwise scroll the
+        // tab row back to the start and leave a right-hand tab off-screen.
+        selectedTab?.let { tab ->
+            tabScroll.post { tabScroll.scrollTo(maxOf(0, tab.left - dp(12)), 0) }
+        }
+        if (selected.items.isEmpty()) {
+            content.addView(TextView(this).apply {
+                text = emptyMessage
+                setTextColor(theme.candidateTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                setPadding(dp(20), dp(16), dp(20), dp(16))
+            })
+        } else {
+            content.addView(
+                chipGrid(
+                    selected.items.map { item ->
+                        overlayChip(
+                            item,
+                            false,
+                            textSizeSp = chipTextSizeSp,
+                            horizontalPaddingDp = 6,
+                            verticalPaddingDp = 12,
+                        ) { onPick(item) }
+                    },
+                    columns,
+                ),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                ),
+            )
+        }
+        showOverlay(title, null, content)
+    }
+
+    /** Commits panel text (emoji / kaomoji) after settling any composition. */
+    private fun insertPanelText(text: String) {
+        cancelToggleConfirmTimer()
+        if (isComposing) render(session.submit())
+        currentInputConnection?.commitText(text, 1)
+        lastTableKey = null
+        clientContextValid = false
+    }
+
     /**
      * Clipboard history over the whole key area: text clips, image clips, and — when the
      * photo permission is granted — recent screenshots from MediaStore, since Quest
@@ -1306,7 +1667,20 @@ class ZinnaImeService : InputMethodService() {
                 setPadding(dp(8), dp(12), dp(8), dp(12))
             })
         }
+        // Pinned entries come first in items(); head each group so the split is visible.
+        var headerShownForPinned: Boolean? = null
         for (entry in entries) {
+            val pinned = clipboard.isPinned(entry)
+            if (pinned != headerShownForPinned) {
+                headerShownForPinned = pinned
+                column.addView(TextView(this).apply {
+                    text = if (pinned) "📌 ピン留め" else "履歴"
+                    setTextColor(theme.candidateTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(8), dp(12), dp(8), dp(4))
+                })
+            }
             column.addView(clipboardRow(entry))
         }
         val screenshots = recentScreenshots()
@@ -1372,8 +1746,13 @@ class ZinnaImeService : InputMethodService() {
             ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
             setOnClickListener { pasteEntry(entry) }
         }
+        // The clipping itself takes the row's spare width; the pin button keeps its own.
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         when (entry) {
-            is ClipboardHistory.Entry.Text -> row.addView(TextView(this).apply {
+            is ClipboardHistory.Entry.Text -> content.addView(TextView(this).apply {
                 text = entry.text.replace(Regex("\\s+"), " ").trim()
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1381,7 +1760,7 @@ class ZinnaImeService : InputMethodService() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
             })
             is ClipboardHistory.Entry.Image -> {
-                row.addView(ImageView(this).apply {
+                content.addView(ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     runCatching {
                         setImageBitmap(
@@ -1391,7 +1770,7 @@ class ZinnaImeService : InputMethodService() {
                         )
                     }
                 }, LinearLayout.LayoutParams(dp(96), dp(64)))
-                row.addView(TextView(this).apply {
+                content.addView(TextView(this).apply {
                     text = "画像"
                     setTextColor(theme.candidateTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
@@ -1399,6 +1778,28 @@ class ZinnaImeService : InputMethodService() {
                 })
             }
         }
+        row.addView(
+            content,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        // Pin / unpin without pasting: the button's own click listener keeps the tap
+        // from reaching the row, and the panel redraws with the entry in its new group.
+        val pinned = clipboard.isPinned(entry)
+        row.addView(
+            overlayChip(
+                if (pinned) "📌 ピン留め中" else "📌 ピン留め",
+                pinned,
+                horizontalPaddingDp = 14,
+                verticalPaddingDp = 10,
+            ) {
+                clipboard.togglePin(entry)
+                showClipboardPanel()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(dp(12), 0, 0, 0) },
+        )
         return row
     }
 
@@ -1505,5 +1906,21 @@ class ZinnaImeService : InputMethodService() {
 
         /** How long a just-copied clipping pops up on the idle strip. */
         private const val CLIP_POPUP_MS = 8000L
+
+        /**
+         * How soon the second space must follow the first to become ". ".
+         * Long enough for a deliberate double-tap on a ray-aimed panel,
+         * short enough that pausing after a word and spacing again is safe.
+         */
+        private const val DOUBLE_SPACE_WINDOW_MS = 800L
     }
 }
+
+/**
+ * Whether mozc may learn right now: the standing setting AND not secret mode.
+ *
+ * Secret mode only ever subtracts — turning it off returns to whatever the setting
+ * says, including "off", rather than forcing learning back on.
+ */
+internal fun effectiveLearningEnabled(settingEnabled: Boolean, secretMode: Boolean): Boolean =
+    settingEnabled && !secretMode

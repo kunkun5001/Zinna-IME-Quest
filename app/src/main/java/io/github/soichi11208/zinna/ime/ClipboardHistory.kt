@@ -19,6 +19,12 @@ import android.util.Log
  * The default input method is exempt from the background clipboard-access ban. The service
  * records clipboard changes and also polls every 250 ms for the lifetime of the service,
  * including while the keyboard is hidden. History mutations stay on the UI thread.
+ *
+ * Pinned entries sit above the history and are exempt from the size limit, so a clipping
+ * the user pinned is not pushed out by newer copies. Pins are held in memory like
+ * everything else here, for the same reason: a pin is still clipboard content, and this
+ * class deliberately never writes clipboard content to disk. Restarting the IME process
+ * therefore drops pins along with the history.
  */
 class ClipboardHistory(private val limit: Int = LIMIT) {
 
@@ -27,12 +33,40 @@ class ClipboardHistory(private val limit: Int = LIMIT) {
         data class Image(val uri: Uri, val mimeType: String) : Entry
     }
 
+    /** Unpinned history, most recent first; the only part [limit] applies to. */
     private val entries = ArrayDeque<Entry>()
 
-    /** Most recent first. */
-    fun items(): List<Entry> = entries.toList()
+    /** Pinned entries, most recently pinned (or re-copied) first. Never trimmed. */
+    private val pinnedEntries = ArrayDeque<Entry>()
 
-    fun clear() = entries.clear()
+    /** Pinned entries first, then the history, each most recent first. */
+    fun items(): List<Entry> = pinnedEntries.toList() + entries.toList()
+
+    fun isPinned(entry: Entry): Boolean = entry in pinnedEntries
+
+    fun clear() {
+        entries.clear()
+        pinnedEntries.clear()
+    }
+
+    /**
+     * Pins [entry] above the history, or unpins it back to the front of the history.
+     *
+     * Works the same for text and image entries; identity is the entry's own equality
+     * (the text, or the image URI plus MIME type). Returns whether it is pinned now.
+     * Unpinning re-applies the limit to the history, which can drop its oldest entry.
+     */
+    fun togglePin(entry: Entry): Boolean {
+        if (pinnedEntries.remove(entry)) {
+            entries.remove(entry)
+            entries.addFirst(entry)
+            while (entries.size > limit) entries.removeLast()
+            return false
+        }
+        entries.remove(entry)
+        pinnedEntries.addFirst(entry)
+        return true
+    }
 
     /**
      * Captures the current clip, if there is one worth keeping.
@@ -45,6 +79,15 @@ class ClipboardHistory(private val limit: Int = LIMIT) {
     /** The bookkeeping half of [record], separated so it can be tested without a live clipboard. */
     internal fun add(entry: Entry): Boolean {
         if (entry is Entry.Text && entry.text.isEmpty()) return false
+        if (entry in pinnedEntries) {
+            // Re-copying a pinned clipping moves it to the top of the pinned group rather
+            // than duplicating it into the history. Already at the top means this is the
+            // poller seeing the same clip again, which is not a change worth reporting.
+            if (pinnedEntries.firstOrNull() == entry) return false
+            pinnedEntries.remove(entry)
+            pinnedEntries.addFirst(entry)
+            return true
+        }
         if (entries.firstOrNull() == entry) return false
         // A re-copy of something already held moves it to the front instead of duplicating it.
         entries.remove(entry)

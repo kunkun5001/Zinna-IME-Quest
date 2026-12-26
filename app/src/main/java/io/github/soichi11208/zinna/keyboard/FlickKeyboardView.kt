@@ -99,8 +99,19 @@ class FlickKeyboardView @JvmOverloads constructor(
      */
     var flickThresholdDp: Float = DEFAULT_FLICK_THRESHOLD_DP
 
-    /** Hold time before a long-press fires: settings key, and repeat start. */
+    /** Hold time before a long-press fires: settings key, symbol keys, repeat start. */
     var longPressMs: Long = LONG_PRESS_MS
+
+    /**
+     * Whether qwerty letter keys draw their long-press symbol as a small
+     * sub-label in the corner. Display only — hiding the hint never disables
+     * the long-press itself. See [qwertyLongPressSymbol].
+     */
+    var showLongPressHints: Boolean = true
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     /** Gap between held-key repeats. */
     var repeatIntervalMs: Long = REPEAT_INTERVAL_MS
@@ -157,6 +168,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     private val keyPressedPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val modifierPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
     private val enterLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val guideBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val guideLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -179,6 +191,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         keyPressedPaint.color = theme.keyPressedColor
         modifierPaint.color = theme.modifierKeyColor
         labelPaint.color = theme.labelColor
+        // The hint is a whisper next to the face label: same colour, half the
+        // presence, so the letter stays what the eye lands on.
+        hintPaint.color = theme.labelColor
+        hintPaint.alpha = HINT_ALPHA
         enterLabelPaint.color = theme.labelColor
         guideBackgroundPaint.color = theme.flickGuideColor
         guideLabelPaint.color = theme.flickGuideLabelColor
@@ -196,6 +212,8 @@ class FlickKeyboardView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         labelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
+        hintPaint.textSize = theme.labelSizeSp * HINT_TEXT_SCALE *
+            resources.displayMetrics.scaledDensity
         enterLabelPaint.textSize = theme.labelSizeSp * 1.7f * resources.displayMetrics.scaledDensity
         guideLabelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
         refreshPlacement()
@@ -259,6 +277,17 @@ class FlickKeyboardView @JvmOverloads constructor(
             val facePaint = if (isEnter) enterLabelPaint else labelPaint
             val baseline = placed.bounds.centerY() - (facePaint.descent() + facePaint.ascent()) / 2f
             canvas.drawText(faceLabel(placed.spec), placed.bounds.centerX(), baseline, facePaint)
+            if (showLongPressHints) {
+                qwertyLongPressSymbol(layout?.id, placed.spec)?.let { hint ->
+                    val inset = HINT_INSET_DP * resources.displayMetrics.density
+                    canvas.drawText(
+                        hint,
+                        placed.bounds.right - inset,
+                        placed.bounds.top - hintPaint.ascent() + inset / 2f,
+                        hintPaint,
+                    )
+                }
+            }
         }
 
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.
@@ -437,7 +466,26 @@ class FlickKeyboardView @JvmOverloads constructor(
         vibrate()
 
         if (key.spec.center.action is KeyAction.SwitchLayout) {
-            scheduleSettingsLongPress(touch)
+            // Layout-switch keys keep their settings long-press. They are
+            // never letter keys, so this never races the symbol long-press
+            // below; checking it first states the priority anyway.
+            scheduleLongPress(
+                touch,
+                KeyOutput(label = "設定", action = KeyAction.OpenSettings),
+            )
+        } else {
+            qwertyLongPressSymbol(layout?.id, key.spec)?.let { symbol ->
+                // InsertSymbol, not Input: the symbol is literal on both
+                // qwerty planes. Feeding "@" or "1" through mozc's romaji
+                // table would reinterpret it (or offer conversions for it),
+                // where a long-press promises exactly the glyph on the key.
+                // The service settles any composition first, as it does for
+                // the symbol pages.
+                scheduleLongPress(
+                    touch,
+                    KeyOutput(label = symbol, action = KeyAction.InsertSymbol(symbol)),
+                )
+            }
         }
 
         if (key.spec.repeatable) {
@@ -573,23 +621,21 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     /**
-     * Long-pressing a layout-switch key （英数 and its counterparts on the other planes) opens
-     * settings, the way Gboard hides it. A plain tap still switches layout on release; once
-     * the long-press fires, the touch is marked fired-on-press so the release does not also
-     * switch. Moving into a flick direction cancels it, like hold-to-repeat.
+     * Fires [output] if the touch is still resting on its key after
+     * [longPressMs]: settings behind a layout-switch key （英数 and its
+     * counterparts), or a qwerty letter's sub-label symbol. A plain tap still
+     * types the key on release; once the long-press fires, the touch is
+     * marked fired-on-press so the release does not also type it. Moving
+     * into a flick direction cancels it, like hold-to-repeat.
      */
-    private fun scheduleSettingsLongPress(touch: Touch) {
+    private fun scheduleLongPress(touch: Touch, output: KeyOutput) {
         val runnable = Runnable {
             longPressRunnable = null
             if (touch.direction != FlickDirection.CENTER) return@Runnable
             if (!activeTouches.values.contains(touch)) return@Runnable
             touch.firedOnPress = true
             vibrate(long = true)
-            listener?.onKeyOutput(
-                KeyOutput(label = "設定", action = KeyAction.OpenSettings),
-                touch.key.spec,
-                FlickDirection.CENTER,
-            )
+            listener?.onKeyOutput(output, touch.key.spec, FlickDirection.CENTER)
             invalidate()
         }
         longPressRunnable = runnable
@@ -629,5 +675,10 @@ class FlickKeyboardView @JvmOverloads constructor(
          */
         private const val REPEAT_INTERVAL_MS = 70L
         private const val SHIFT_DOUBLE_TAP_MS = 350L
+
+        /** Long-press hint size relative to the face label, and its dimming. */
+        private const val HINT_TEXT_SCALE = 0.45f
+        private const val HINT_ALPHA = 140
+        private const val HINT_INSET_DP = 4f
     }
 }

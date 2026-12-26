@@ -88,12 +88,37 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     }
 }
 
+/** Which side of the IME window the width-scaled keyboard panel sits against. */
+enum class KeyboardAlignment {
+    LEFT,
+    CENTER,
+    RIGHT;
+
+    companion object {
+        fun of(name: String?): KeyboardAlignment =
+            entries.firstOrNull { it.name == name } ?: CENTER
+    }
+}
+
 /**
- * Centres the keyboard panel at a fraction of the IME window's width.
+ * The panel's left edge inside a container of [containerWidth], for a panel
+ * [childWidth] wide. Pure arithmetic so the three alignments are testable
+ * without laying out a view.
+ */
+fun alignedChildLeft(containerWidth: Int, childWidth: Int, alignment: KeyboardAlignment): Int =
+    when (alignment) {
+        KeyboardAlignment.LEFT -> 0
+        KeyboardAlignment.CENTER -> (containerWidth - childWidth) / 2
+        KeyboardAlignment.RIGHT -> containerWidth - childWidth
+    }.coerceAtLeast(0)
+
+/**
+ * Places the keyboard panel at a fraction of the IME window's width, aligned
+ * to [alignment] (centred unless the user chose a side).
  *
  * On a Quest the IME window is far wider than a 12-key layout needs, and a panel stretched
  * across all of it turns every key into a long bar. This container measures its single child
- * at [widthFraction] of the available width and centres it; the margins either side stay
+ * at [widthFraction] of the available width and places it; the margins either side stay
  * transparent so the world shows through, and taps there land on this container and do
  * nothing rather than falling through to whatever is behind the keyboard.
  *
@@ -101,8 +126,11 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
  * panel the system hands the IME.
  */
 @SuppressLint("ViewConstructor")
-class CenteredWidthLayout(context: Context, private val widthFraction: Float) :
-    FrameLayout(context) {
+class CenteredWidthLayout(
+    context: Context,
+    private val widthFraction: Float,
+    private val alignment: KeyboardAlignment = KeyboardAlignment.CENTER,
+) : FrameLayout(context) {
 
     init {
         // The flick guide draws above the keyboard, over the candidate strip; clipping here
@@ -131,7 +159,7 @@ class CenteredWidthLayout(context: Context, private val widthFraction: Float) :
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val child = getChildAt(0) ?: return
-        val childLeft = (width - child.measuredWidth) / 2
+        val childLeft = alignedChildLeft(width, child.measuredWidth, alignment)
         child.layout(childLeft, 0, childLeft + child.measuredWidth, child.measuredHeight)
     }
 }

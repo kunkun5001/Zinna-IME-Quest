@@ -27,12 +27,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
+import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
@@ -79,13 +82,13 @@ class SettingsActivity : ComponentActivity() {
  * two levels deep and every card already manages its own state.
  */
 private enum class SettingsCategory(val title: String, val subtitle: String) {
-    INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズ"),
+    INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズと寄せ"),
     JAPANESE("日本語入力", "フリック感度、スペースキー、学習"),
-    QWERTY("QWERTY", "数字行、自動大文字化、入力音と振動"),
+    QWERTY("QWERTY", "数字行、長押し記号、自動大文字化、入力音と振動"),
     VOICE("音声入力", "マイク許可、語尾の？対策"),
     APPEARANCE("外観", "背景画像、キー不透明度"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
-    DICTIONARY("辞書・学習", "ユーザー辞書"),
+    DICTIONARY("辞書・学習", "ユーザー辞書、テキストショートカット"),
     BACKUP("バックアップ", "プロフィールの書き出し／読み込み"),
     INFO("情報", "エンジン、配列、テーマ、キーボードの有効化"),
 }
@@ -150,6 +153,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
                 SettingsCategory.CLIPBOARD -> ClipboardCard()
                 SettingsCategory.DICTIONARY -> {
                     UserDictionaryCard()
+                    TextShortcutsCard()
                     InfoCard(
                         title = "変換の学習",
                         body = "学習の有効／無効と学習データの削除は「日本語入力」にあります",
@@ -265,6 +269,131 @@ private fun UserDictionaryCard() {
             ) { Text("単語を編集") }
         }
     }
+}
+
+/**
+ * Text shortcuts: a short reading that offers a canned phrase as a candidate.
+ *
+ * Separate from the user dictionary above — that feeds mozc conversion, this
+ * is expanded by the IME itself, so the phrase may contain newlines and
+ * punctuation and never teaches the converter anything. Editing is inline
+ * here rather than its own Activity: the list is short and the dialog is the
+ * whole editor.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TextShortcutsCard() {
+    val context = LocalContext.current
+    val settings = remember { ImeSettings(context) }
+    var shortcuts by remember { mutableStateOf(settings.textShortcuts) }
+    var editing by remember { mutableStateOf<ShortcutEditTarget?>(null) }
+
+    fun save(updated: List<TextShortcut>) {
+        shortcuts = updated
+        settings.textShortcuts = updated
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("テキストショートカット", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "短い読みを入力すると、候補の先頭に定型文が出ます。タップすると" +
+                    "読みの代わりに定型文がそのまま入ります。読みはかな・英字どちらでも" +
+                    "構いません（英字は大文字小文字を区別しません）",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (shortcuts.isEmpty()) {
+                Text("登録されたショートカットはありません", style = MaterialTheme.typography.bodyMedium)
+            }
+            for (shortcut in shortcuts) {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { editing = ShortcutEditTarget(shortcut) },
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(shortcut.reading, style = MaterialTheme.typography.titleSmall)
+                        Text(shortcut.expansion, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Button(
+                onClick = { editing = ShortcutEditTarget(null) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("ショートカットを追加") }
+        }
+    }
+
+    editing?.let { target ->
+        ShortcutDialog(
+            initial = target.shortcut,
+            onDismiss = { editing = null },
+            onSave = { updated ->
+                save(upsertTextShortcut(shortcuts, updated, replacing = target.shortcut))
+                editing = null
+            },
+            onDelete = target.shortcut?.let { doomed ->
+                {
+                    save(shortcuts - doomed)
+                    editing = null
+                }
+            },
+        )
+    }
+}
+
+/** null [shortcut] means "adding", otherwise the row being edited. */
+private data class ShortcutEditTarget(val shortcut: TextShortcut?)
+
+@Composable
+private fun ShortcutDialog(
+    initial: TextShortcut?,
+    onDismiss: () -> Unit,
+    onSave: (TextShortcut) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var reading by remember { mutableStateOf(initial?.reading.orEmpty()) }
+    var expansion by remember { mutableStateOf(initial?.expansion.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "ショートカットを追加" else "ショートカットを編集") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = reading,
+                    onValueChange = { reading = it },
+                    label = { Text("読み") },
+                    placeholder = { Text("例: あり / addr") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = expansion,
+                    onValueChange = { expansion = it },
+                    label = { Text("定型文") },
+                    placeholder = { Text("展開される文。改行も入れられます") },
+                    singleLine = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 80.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(TextShortcut(reading.trim(), expansion.trim())) },
+                enabled = reading.isNotBlank() && expansion.isNotBlank(),
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) { Text("削除") }
+                }
+                TextButton(onClick = onDismiss) { Text("キャンセル") }
+            }
+        },
+    )
 }
 
 /**
@@ -467,6 +596,7 @@ private fun KeyboardCard() {
     }
     var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
     var widthScale by remember { mutableStateOf(settings.keyboardWidthScale) }
+    var alignment by remember { mutableStateOf(settings.keyboardAlignment) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -611,7 +741,7 @@ private fun KeyboardCard() {
             )
             Text(
                 "キーボード全体の横幅。Questでは画面いっぱいに広げると大きすぎるので、" +
-                    "中央に寄せてこの割合で表示します",
+                    "この割合で表示し、下の寄せ方向に置きます",
                 style = MaterialTheme.typography.bodySmall,
             )
             Slider(
@@ -621,6 +751,22 @@ private fun KeyboardCard() {
                 valueRange = ImeSettings.MIN_KEYBOARD_WIDTH_SCALE..
                     ImeSettings.MAX_KEYBOARD_WIDTH_SCALE,
                 steps = 9,
+            )
+
+            Text("キーボードの寄せ", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "幅を狭めたときの置き場所。片手で届く側に寄せると、反対側の余白が" +
+                    "まとまって視界を邪魔しません",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ChoiceButtons(
+                options = listOf(
+                    KeyboardAlignment.LEFT to "左寄せ",
+                    KeyboardAlignment.CENTER to "中央",
+                    KeyboardAlignment.RIGHT to "右寄せ",
+                ),
+                selected = alignment,
+                onSelect = { alignment = it; settings.keyboardAlignment = it },
             )
         }
     }
@@ -787,6 +933,8 @@ private fun QwertyCard() {
     var repeatInterval by remember { mutableStateOf(settings.repeatIntervalMs.toFloat()) }
     var autoCapitalize by remember { mutableStateOf(settings.autoCapitalize) }
     var numberRow by remember { mutableStateOf(settings.qwertyNumberRow) }
+    var doubleSpacePeriod by remember { mutableStateOf(settings.doubleSpacePeriod) }
+    var longPressHints by remember { mutableStateOf(settings.showQwertyLongPressHints) }
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
@@ -828,6 +976,29 @@ private fun QwertyCard() {
                 body = "英数QWERTYで文頭の文字を自動で大文字にします",
                 checked = autoCapitalize,
                 onCheckedChange = { autoCapitalize = it; settings.autoCapitalize = it },
+            )
+
+            SwitchRow(
+                title = "長押し記号の副文字",
+                body = "QWERTY（かな・英数）の文字キー右上に、長押しで入る数字・記号を" +
+                    "小さく表示します。OFFでも長押し入力自体は使えます",
+                checked = longPressHints,
+                onCheckedChange = {
+                    longPressHints = it
+                    settings.showQwertyLongPressHints = it
+                },
+            )
+
+            SwitchRow(
+                title = "ダブルスペースでピリオド",
+                body = "英数面（QWERTY／12キー）で単語の直後にスペースを2回押すと" +
+                    "「. 」に置き換え、句読点（. , ! ? など）の後には自動でスペースを入れます。" +
+                    "かな面では効きません",
+                checked = doubleSpacePeriod,
+                onCheckedChange = {
+                    doubleSpacePeriod = it
+                    settings.doubleSpacePeriod = it
+                },
             )
 
             HorizontalDivider()

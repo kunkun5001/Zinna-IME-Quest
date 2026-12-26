@@ -423,6 +423,22 @@ class ZinnaImeService : InputMethodService() {
         startVoiceInput()
     }
 
+    /**
+     * The voice bar's settings button: straight to the voice category.
+     * Recognition is cancelled first — leaving it running behind the
+     * settings screen would keep the mic hot for no one.
+     */
+    private fun openVoiceSettings() {
+        cancelVoiceInput()
+        runCatching {
+            startActivity(
+                Intent(this, SettingsActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(SettingsActivity.EXTRA_CATEGORY, "VOICE")
+            )
+        }.onFailure { Log.w(TAG, "could not open voice settings", it) }
+    }
+
     /** Opens the settings screen. From a service this needs a new task. */
     private fun openSettings() {
         runCatching {
@@ -736,6 +752,13 @@ class ZinnaImeService : InputMethodService() {
             menuListener = { showToolbarMenu() }
             voiceCancelListener = { cancelVoiceByUser() }
             voiceToggleMinimizeListener = { toggleVoiceMinimized() }
+            voiceSettingsListener = { openVoiceSettings() }
+            voiceDeleteListener = {
+                // Same routing as the keyboard's backspace: composition
+                // first, then the editor character before the cursor.
+                handleBackspace()
+                refreshInputPreview()
+            }
             // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
             // usable, and there is nothing to type while reading the list anyway.
             expandedListener = CandidateStripView.OnExpandedChangeListener { open ->

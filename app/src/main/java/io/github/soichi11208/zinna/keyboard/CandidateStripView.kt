@@ -145,6 +145,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             applyTheme(voiceLabel)
             applyTheme(voiceCancelButton)
             applyTheme(voiceExpandButton)
+            applyTheme(voiceSettingsButton)
+            applyTheme(voiceDeleteButton)
             applyVoiceButtonStyle()
             waveformView.barColor = value.keyPressedColor
             applyMicState()
@@ -199,6 +201,12 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     /** Told when the voice bar's fold/unfold button is tapped. */
     var voiceToggleMinimizeListener: (() -> Unit)? = null
 
+    /** Told when the voice bar's settings button (far left) is tapped. */
+    var voiceSettingsListener: (() -> Unit)? = null
+
+    /** Told when the voice bar's delete button is tapped (and on repeat). */
+    var voiceDeleteListener: (() -> Unit)? = null
+
     /**
      * Shows the voice bar controls (waveform, cancel, fold/unfold).
      *
@@ -212,6 +220,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      */
     fun setVoiceListening(listening: Boolean, minimized: Boolean) {
         voiceControls.visibility = if (listening || minimized) VISIBLE else GONE
+        // Settings + delete at the far left while listening, Gboard
+        // style; the menu button gives up its spot to them.
+        voiceLeftControls.visibility = if (listening) VISIBLE else GONE
+        menuButton.visibility = if (listening) GONE else VISIBLE
         voiceCancelButton.visibility = if (listening) VISIBLE else GONE
         waveformView.visibility = if (listening) VISIBLE else GONE
         voiceExpandButton.text = if (minimized) "⌃ 展開" else "⌄ 最小化"
@@ -226,6 +238,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             it.rightMargin =
                 ((64 + if (listening) 52 + 60 + 124 else if (minimized) 124 else 0) *
                     density).toInt()
+            // Settings (56) + delete (64) + gaps on the left while
+            // listening; just the menu button otherwise.
+            it.leftMargin = ((if (listening) 148 else 56) * density).toInt()
             voiceLabel.layoutParams = it
         }
     }
@@ -237,7 +252,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      */
     private fun applyVoiceButtonStyle() {
         val density = resources.displayMetrics.density
-        for (button in listOf(voiceExpandButton, voiceCancelButton)) {
+        for (button in listOf(
+            voiceExpandButton, voiceCancelButton,
+            voiceSettingsButton, voiceDeleteButton,
+        )) {
             button.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 999f * density
@@ -539,6 +557,34 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         setOnClickListener { vibrate(); voiceToggleMinimizeListener?.invoke() }
     }
 
+    /** Voice settings, far left on the voice bar. */
+    private val voiceSettingsButton = IconChipTextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        contentDescription = "音声入力の設定"
+        iconRes = R.drawable.ic_settings
+        iconSizeDp = 28f
+        setOnClickListener { vibrate(); voiceSettingsListener?.invoke() }
+    }
+
+    /**
+     * Delete on the voice bar: tap deletes one character, holding
+     * repeats — dictation mistakes are rarely one character long.
+     */
+    private val voiceDeleteButton = IconChipTextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        contentDescription = "削除"
+        iconRes = R.drawable.ic_backspace
+        iconSizeDp = 30f
+    }
+
+    private val voiceLeftControls = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = GONE
+    }
+
     private val voiceControls = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -656,9 +702,55 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         applyTheme(menuButton)
         applyMenuButtonStyle()
         applyPastePopupStyle()
+        // Settings + delete pills at the far left of the voice bar,
+        // mic-sized for the ray.
+        voiceLeftControls.addView(
+            voiceSettingsButton,
+            LinearLayout.LayoutParams((56 * density).toInt(), (52 * density).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                rightMargin = (8 * density).toInt()
+            },
+        )
+        voiceLeftControls.addView(
+            voiceDeleteButton,
+            LinearLayout.LayoutParams((64 * density).toInt(), (52 * density).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            },
+        )
+        addView(
+            voiceLeftControls,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                leftMargin = (8 * density).toInt()
+            },
+        )
+        val deleteRepeat = object : Runnable {
+            override fun run() {
+                voiceDeleteListener?.invoke()
+                postDelayed(this, 80L)
+            }
+        }
+        voiceDeleteButton.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    vibrate()
+                    voiceDeleteListener?.invoke()
+                    voiceDeleteButton.postDelayed(deleteRepeat, 400L)
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    voiceDeleteButton.removeCallbacks(deleteRepeat)
+                    true
+                }
+                else -> false
+            }
+        }
         applyTheme(voiceLabel)
         applyTheme(voiceCancelButton)
         applyTheme(voiceExpandButton)
+        applyTheme(voiceSettingsButton)
+        applyTheme(voiceDeleteButton)
         applyVoiceButtonStyle()
         waveformView.barColor = theme.keyPressedColor
         applyMicState()

@@ -77,6 +77,12 @@ import kotlin.system.exitProcess
  * keyboard is broken" and "libmozc.so is missing for this ABI".
  */
 class SettingsActivity : ComponentActivity() {
+
+    companion object {
+        /** SettingsCategory name to open at, e.g. from the voice bar. */
+        const val EXTRA_CATEGORY = "category"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -87,7 +93,10 @@ class SettingsActivity : ComponentActivity() {
                     // without leaving for the system settings app.
                     bottomBar = { PreviewBar() },
                 ) { padding ->
-                    SettingsScreen(Modifier.padding(padding))
+                    SettingsScreen(
+                        Modifier.padding(padding),
+                        intent?.getStringExtra(EXTRA_CATEGORY),
+                    )
                 }
             }
         }
@@ -211,13 +220,17 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(modifier: Modifier = Modifier) {
+private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: String? = null) {
     val context = LocalContext.current
     val repository = remember { LayoutRepository(context) }
     val engineStatus = remember { describeEngine(context) }
     val layouts = remember { repository.availableLayoutIds() }
     val themes = remember { repository.availableThemeIds() }
-    var category by remember { mutableStateOf<SettingsCategory?>(null) }
+    var category by remember {
+        mutableStateOf(
+            SettingsCategory.entries.firstOrNull { it.name == initialCategory }
+        )
+    }
 
     BackHandler(enabled = category != null) { category = null }
 

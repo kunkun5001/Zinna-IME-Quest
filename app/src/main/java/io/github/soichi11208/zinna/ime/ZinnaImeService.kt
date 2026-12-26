@@ -55,6 +55,7 @@ import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.keyboard.CandidateStripView
 import io.github.soichi11208.zinna.keyboard.IconChipTextView
 import io.github.soichi11208.zinna.keyboard.InputFieldView
+import io.github.soichi11208.zinna.keyboard.ToolbarEditView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
@@ -2128,44 +2129,50 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
-     * The ☰ menu: every toolbar item as a chip. The pencil toggles edit mode, where tapping
-     * a chip puts it on the toolbar or puts it away — tap instead of Gboard's drag, because
-     * dragging with a controller ray is the hard way to do this on Quest.
+     * The ☰ menu: every toolbar item as a chip. The pencil toggles edit
+     * mode, where chips are dragged between the toolbar zone and the
+     * menu zone (and reordered within the toolbar), Gboard style. Every
+     * drop saves and refreshes the strip behind the menu at once.
      */
     private var menuEditMode = false
 
     private fun showToolbarMenu() {
-        val chosen = settings.toolbarItems.toMutableList()
         val pencil = overlayChip(
             if (menuEditMode) "編集中" else "編集", menuEditMode,
             iconRes = R.drawable.ic_pencil,
         ) {
             menuEditMode = !menuEditMode
-            // Reflect edits on the strip behind the menu right away; waiting
-            // for the keyboard to close made the edit look like it did nothing.
             if (!isComposing) showIdleActions()
             showToolbarMenu()
         }
-        val chips = toolbarItems().map { item ->
-            val onToolbar = item.id in chosen
-            val label = if (menuEditMode) {
-                (if (onToolbar) "✓ " else "＋ ") + item.label
-            } else {
-                item.label
+        if (menuEditMode) {
+            val editor = ToolbarEditView(
+                this,
+                items = toolbarItems().map {
+                    ToolbarEditView.Item(it.id, it.label, it.iconRes)
+                },
+                initialToolbarIds = settings.toolbarItems,
+                theme = theme,
+            ) { ids ->
+                settings.toolbarItems = ids
+                // Reflect edits on the strip behind the menu right away;
+                // waiting for the keyboard to close made the edit look
+                // like it did nothing.
+                if (!isComposing) showIdleActions()
             }
+            showOverlay(
+                "メニュー", pencil,
+                ScrollView(this).apply { addView(editor) },
+            )
+            return
+        }
+        val chips = toolbarItems().map { item ->
             overlayChip(
-                label, (menuEditMode && onToolbar) || item.selected,
+                item.label, item.selected,
                 iconRes = item.iconRes,
             ) {
-                if (menuEditMode) {
-                    if (onToolbar) chosen.remove(item.id) else chosen.add(item.id)
-                    settings.toolbarItems = chosen
-                    if (!isComposing) showIdleActions()
-                    showToolbarMenu()
-                } else {
-                    closeOverlay()
-                    item.run()
-                }
+                closeOverlay()
+                item.run()
             }
         }
         showOverlay("メニュー", pencil, chipGrid(chips))

@@ -198,6 +198,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         var direction: FlickDirection = FlickDirection.CENTER,
         /** Set for repeatable keys, which emit on press instead of on release. */
         var firedOnPress: Boolean = false,
+        /**
+         * Long-press symbol currently previewed above the key, or null.
+         * While set, releasing types this instead of the letter; sliding
+         * off the key cancels it back to the letter.
+         */
+        var longPressPreview: KeyOutput? = null,
     )
 
     private var placedKeys: List<PlacedKey> = emptyList()
@@ -346,6 +352,11 @@ class FlickKeyboardView @JvmOverloads constructor(
             }
         }
 
+        // Long-press symbol preview, enlarged above its key while held.
+        for (touch in activeTouches.values) {
+            touch.longPressPreview?.let { drawLongPressPreview(canvas, touch, it, radius) }
+        }
+
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.
         for (touch in activeTouches.values) {
             if (!flickEnabled || !touch.key.spec.hasFlicks) continue
@@ -377,6 +388,39 @@ class FlickKeyboardView @JvmOverloads constructor(
         val baseline =
             previewRect.centerY() - (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
         canvas.drawText(output.label, previewRect.centerX(), baseline, guideLabelPaint)
+    }
+
+    /**
+     * The qwerty long-press symbol, enlarged in a bubble above the key
+     * for as long as the key is held. Nothing is typed yet: releasing
+     * commits the symbol, sliding off cancels back to the letter. The
+     * old behaviour typed the symbol the moment the timer fired, which
+     * gave no chance to see (or change one's mind about) what was coming.
+     */
+    private fun drawLongPressPreview(
+        canvas: Canvas,
+        touch: Touch,
+        output: KeyOutput,
+        radius: Float,
+    ) {
+        val density = resources.displayMetrics.density
+        val bounds = touch.key.bounds
+        val w = max(bounds.width(), 76f * density)
+        val h = bounds.height() * 1.2f
+        previewRect.set(
+            bounds.centerX() - w / 2f, bounds.top - h - 6f * density,
+            bounds.centerX() + w / 2f, bounds.top - 6f * density,
+        )
+        clampIntoView(previewRect)
+        guideBackgroundPaint.alpha = 255
+        canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
+        val savedSize = guideLabelPaint.textSize
+        guideLabelPaint.textSize = savedSize * 1.7f
+        guideLabelPaint.color = theme.flickGuideSelectedLabelColor
+        val baseline =
+            previewRect.centerY() - (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+        canvas.drawText(output.label, previewRect.centerX(), baseline, guideLabelPaint)
+        guideLabelPaint.textSize = savedSize
     }
 
     private fun drawFlickGuide(canvas: Canvas, touch: Touch, radius: Float) {
@@ -551,6 +595,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 scheduleLongPress(
                     touch,
                     KeyOutput(label = symbol, action = KeyAction.InsertSymbol(symbol)),
+                    previewUntilRelease = true,
                 )
             }
         }
@@ -570,6 +615,16 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private fun onPointerMove(pointerId: Int, x: Float, y: Float) {
         val touch = activeTouches[pointerId] ?: return
+        // Sliding well away from the key while a long-press symbol is
+        // previewed cancels the symbol; releasing then types the letter.
+        if (touch.longPressPreview != null) {
+            val dx = x - touch.downX
+            val dy = y - touch.downY
+            if (dx * dx + dy * dy > flickThresholdPx * flickThresholdPx * 4f) {
+                touch.longPressPreview = null
+                invalidate()
+            }
+        }
         val direction = resolveDirection(touch, x, y)
         if (direction != touch.direction) {
             touch.direction = direction
@@ -601,6 +656,12 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private fun commit(touch: Touch) {
         if (touch.firedOnPress) return
+        val preview = touch.longPressPreview
+        if (preview != null) {
+            touch.longPressPreview = null
+            listener?.onKeyOutput(preview, touch.key.spec, FlickDirection.CENTER)
+            return
+        }
         emit(touch)
     }
 
@@ -691,19 +752,29 @@ class FlickKeyboardView @JvmOverloads constructor(
     /**
      * Fires [output] if the touch is still resting on its key after
      * [longPressMs]: settings behind a layout-switch key （英数 and its
-     * counterparts), or a qwerty letter's sub-label symbol. A plain tap still
-     * types the key on release; once the long-press fires, the touch is
-     * marked fired-on-press so the release does not also type it. Moving
-     * into a flick direction cancels it, like hold-to-repeat.
+     * counterparts) fire at once, while a qwerty letter's sub-label
+     * symbol is only previewed above the key and typed on release
+     * ([previewUntilRelease]). A plain tap still types the key on
+     * release. Moving into a flick direction cancels it, like
+     * hold-to-repeat.
      */
-    private fun scheduleLongPress(touch: Touch, output: KeyOutput) {
+    private fun scheduleLongPress(
+        touch: Touch,
+        output: KeyOutput,
+        previewUntilRelease: Boolean = false,
+    ) {
         val runnable = Runnable {
             longPressRunnable = null
             if (touch.direction != FlickDirection.CENTER) return@Runnable
             if (!activeTouches.values.contains(touch)) return@Runnable
-            touch.firedOnPress = true
             vibrate(long = true)
-            listener?.onKeyOutput(output, touch.key.spec, FlickDirection.CENTER)
+            if (previewUntilRelease) {
+                // Show, don't type: release commits (see commit()).
+                touch.longPressPreview = output
+            } else {
+                touch.firedOnPress = true
+                listener?.onKeyOutput(output, touch.key.spec, FlickDirection.CENTER)
+            }
             invalidate()
         }
         longPressRunnable = runnable

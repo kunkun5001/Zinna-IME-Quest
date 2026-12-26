@@ -2,7 +2,20 @@ package io.github.soichi11208.zinna.ime
 
 import android.Manifest
 import android.content.Context
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentUris
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.TypedValue
+import android.view.Gravity
+import android.widget.ImageView
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -46,6 +59,7 @@ import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.settings.SettingsActivity
 import io.github.soichi11208.zinna.settings.SpaceKeyBehavior
+import io.github.soichi11208.zinna.settings.UserDictionaryActivity
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
@@ -89,14 +103,37 @@ class ZinnaImeService : InputMethodService() {
     private val clipboardPoller = Executors.newSingleThreadScheduledExecutor()
     private var clipboardPollingActive = false
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (clipboard.record(clipboardManager)) refreshClipboardDisplay()
+        if (clipboard.record(clipboardManager)) {
+            onNewClip()
+            refreshClipboardDisplay()
+        }
+    }
+
+    /** Full-panel overlay (toolbar menu / clipboard / phrases) replacing the keys. */
+    private var overlayView: LinearLayout? = null
+    private var overlayOpen = false
+
+    /** Newest clipping popped up on the idle strip for a one-tap paste, Gboard-style. */
+    private var popupEntry: ClipboardHistory.Entry? = null
+    private val popupHandler = Handler(Looper.getMainLooper())
+    private val clearPopup = Runnable {
+        popupEntry = null
+        if (stripContent == StripContent.IDLE_ACTIONS) showIdleActions()
+    }
+    private var inputViewShown = false
+
+    private fun onNewClip() {
+        if (!settings.clipboardPopup || !inputViewShown) return
+        popupEntry = clipboard.items().firstOrNull() ?: return
+        popupHandler.removeCallbacks(clearPopup)
+        popupHandler.postDelayed(clearPopup, CLIP_POPUP_MS)
     }
 
     private fun refreshClipboardDisplay() {
         // Composition can still exist while the strip shows actions or clipboard history.
         // Refresh what is actually displayed, even if the input window is temporarily hidden.
         when (stripContent) {
-            StripContent.CLIPBOARD -> showClipboard()
+            StripContent.CLIPBOARD -> showClipboardPanel()
             StripContent.IDLE_ACTIONS -> showIdleActions()
             StripContent.CANDIDATES -> Unit
         }
@@ -328,9 +365,12 @@ class ZinnaImeService : InputMethodService() {
         // Capture while the keyboard is hidden too. Clipboard IPC runs off the UI thread so
         // missing notifications or a slow clipboard service cannot delay keystrokes.
         clipboardPoller.scheduleWithFixedDelay({
-            val text = ClipboardHistory.readText(manager)
-            if (text != null) clipboardUiHandler.post {
-                if (clipboardPollingActive && clipboard.add(text)) refreshClipboardDisplay()
+            val entry = ClipboardHistory.readEntry(manager)
+            if (entry != null) clipboardUiHandler.post {
+                if (clipboardPollingActive && clipboard.add(entry)) {
+                    onNewClip()
+                    refreshClipboardDisplay()
+                }
             }
         }, 0, 250, TimeUnit.MILLISECONDS)
         if (!session.isAvailable) {
@@ -384,6 +424,7 @@ class ZinnaImeService : InputMethodService() {
             hapticStrength = settings.hapticStrength
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
+            menuListener = { showToolbarMenu() }
             // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
             // usable, and there is nothing to type while reading the list anyway.
             expandedListener = CandidateStripView.OnExpandedChangeListener { open ->
@@ -425,6 +466,19 @@ class ZinnaImeService : InputMethodService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(
+            overlay,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        overlayView = overlay
+        overlayOpen = false
 
         candidateView = candidates
         stripContent = StripContent.IDLE_ACTIONS
@@ -470,6 +524,8 @@ class ZinnaImeService : InputMethodService() {
         isComposing = false
         // Also capture the current clip in case it changed while this service was not running.
         clipboard.record(clipboardManager)
+        inputViewShown = true
+        closeOverlay()
         showIdleActions()
     }
 
@@ -514,6 +570,10 @@ class ZinnaImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        inputViewShown = false
+        popupEntry = null
+        popupHandler.removeCallbacks(clearPopup)
+        closeOverlay()
         cancelVoiceInput()
         super.onFinishInputView(finishingInput)
     }
@@ -534,6 +594,7 @@ class ZinnaImeService : InputMethodService() {
         clipboardPollingActive = false
         clipboardPoller.shutdownNow()
         clipboardUiHandler.removeCallbacksAndMessages(null)
+        popupHandler.removeCallbacksAndMessages(null)
         cancelVoiceInput()
         voiceStatusHandler.removeCallbacksAndMessages(null)
         cancelToggleConfirmTimer()
@@ -1030,44 +1091,385 @@ class ZinnaImeService : InputMethodService() {
         showIdleActions()
     }
 
+    /** One toolbar/menu entry. [id] is what [ImeSettings.toolbarItems] stores. */
+    private class ToolbarItem(
+        val id: String,
+        val label: String,
+        val iconRes: Int = 0,
+        val run: () -> Unit,
+    )
+
+    private fun toolbarItems(): List<ToolbarItem> = listOf(
+        ToolbarItem("clipboard", CLIPBOARD_LABEL, R.drawable.ic_clipboard) {
+            showClipboardPanel()
+        },
+        ToolbarItem("undo", UNDO_LABEL, R.drawable.ic_undo) { handleUndo() },
+        ToolbarItem("settings", "⚙ 設定") { openSettings() },
+        ToolbarItem("symbols", "記号") {
+            val qwerty = layout?.id?.startsWith("qwerty") == true
+            switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
+        },
+        ToolbarItem("phrases", "定型文") { showPhrasesPanel() },
+        ToolbarItem("voice", "音声", R.drawable.ic_mic) { onMicButton() },
+        ToolbarItem("dictionary", "辞書") {
+            runCatching {
+                startActivity(
+                    Intent(this, UserDictionaryActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { Log.w(TAG, "could not open user dictionary", it) }
+        },
+    )
+
     /**
-     * What the strip shows when there is nothing to convert.
+     * What the strip shows when there is nothing to convert: the user's toolbar.
      *
-     * Undo, and a way into the clipboard — the two things Gboard puts there, and the two that are
-     * otherwise unreachable without leaving the keyboard.
+     * A just-copied clipping pops in front of it for a few seconds, Gboard-style, so the
+     * common copy-then-paste round trip is one tap instead of a trip into history.
      */
     private fun showIdleActions() {
         stripContent = StripContent.IDLE_ACTIONS
         val view = candidateView ?: return
         val actions = mutableListOf<CandidateStripView.Action>()
-        if (clipboard.items().isNotEmpty()) {
-            actions += CandidateStripView.Action(CLIPBOARD_LABEL, R.drawable.ic_clipboard) { showClipboard() }
+        popupEntry?.let { entry ->
+            val label = when (entry) {
+                is ClipboardHistory.Entry.Text -> "貼り付け: " + chipLabel(entry.text)
+                is ClipboardHistory.Entry.Image -> "画像を貼り付け"
+            }
+            actions += CandidateStripView.Action(label, R.drawable.ic_clipboard) {
+                pasteEntry(entry)
+            }
         }
-        actions += CandidateStripView.Action(UNDO_LABEL, R.drawable.ic_undo) { handleUndo() }
+        val byId = toolbarItems().associateBy { it.id }
+        for (id in settings.toolbarItems) {
+            val item = byId[id] ?: continue
+            actions += CandidateStripView.Action(item.label, item.iconRes) { item.run() }
+        }
         view.setActions(actions)
     }
 
+    // --- Full-panel overlays (menu / clipboard / phrases) ---
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun overlayChip(label: String, selected: Boolean, onTap: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+            setTextColor(theme.candidateTextColor)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(if (selected) theme.keyPressedColor else theme.keyColor)
+            }
+            setOnClickListener { onTap() }
+        }
+
     /**
-     * Swaps the strip over to the stored clippings, each one pasting itself.
-     *
-     * Labels are cut down to a chip's worth of text; the whole clipping is still what gets pasted.
+     * Shows [content] over the whole key area, Gboard-menu style. The overlay takes the
+     * keyboard's measured height so the panel does not jump when it opens.
      */
-    private fun showClipboard() {
-        val view = candidateView ?: return
-        // Opening history must show the current clip even if its change callback is still queued.
-        clipboard.record(clipboardManager)
-        stripContent = StripContent.CLIPBOARD
-        val actions = mutableListOf<CandidateStripView.Action>()
-        actions += CandidateStripView.Action(BACK_LABEL) { showIdleActions() }
-        for (text in clipboard.items()) {
-            actions += CandidateStripView.Action(chipLabel(text)) {
+    private fun showOverlay(title: String, headerExtra: TextView?, content: View) {
+        val overlay = overlayView ?: return
+        val keyboardHeight = keyboardView?.height?.takeIf { it > 0 }
+        overlay.removeAllViews()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        header.addView(TextView(this).apply {
+            text = title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp + 2)
+            setTextColor(theme.candidateTextColor)
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerExtra?.let { header.addView(it) }
+        header.addView(overlayChip("✕ 閉じる", false) { closeOverlay() })
+        overlay.addView(header)
+        overlay.addView(
+            content,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+            ),
+        )
+        (overlay.layoutParams as? LinearLayout.LayoutParams)?.let {
+            if (keyboardHeight != null) it.height = keyboardHeight
+            overlay.layoutParams = it
+        }
+        keyboardView?.visibility = View.GONE
+        overlay.visibility = View.VISIBLE
+        overlayOpen = true
+    }
+
+    private fun closeOverlay() {
+        if (!overlayOpen) return
+        overlayOpen = false
+        overlayView?.visibility = View.GONE
+        if (!voiceListening && candidateView?.expanded != true) {
+            keyboardView?.visibility = View.VISIBLE
+        }
+        if (stripContent == StripContent.CLIPBOARD) showIdleActions()
+    }
+
+    private fun chipGrid(chips: List<TextView>): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        var row: LinearLayout? = null
+        chips.forEachIndexed { index, chip ->
+            if (index % 3 == 0) {
+                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                column.addView(row)
+            }
+            row?.addView(
+                chip,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
+            )
+        }
+        return ScrollView(this).apply { addView(column) }
+    }
+
+    /**
+     * The ☰ menu: every toolbar item as a chip. The pencil toggles edit mode, where tapping
+     * a chip puts it on the toolbar or puts it away — tap instead of Gboard's drag, because
+     * dragging with a controller ray is the hard way to do this on Quest.
+     */
+    private var menuEditMode = false
+
+    private fun showToolbarMenu() {
+        val chosen = settings.toolbarItems.toMutableList()
+        val pencil = overlayChip(if (menuEditMode) "✎ 編集中" else "✎ 編集", menuEditMode) {
+            menuEditMode = !menuEditMode
+            showToolbarMenu()
+        }
+        val chips = toolbarItems().map { item ->
+            val onToolbar = item.id in chosen
+            val label = if (menuEditMode) {
+                (if (onToolbar) "✓ " else "＋ ") + item.label
+            } else {
+                item.label
+            }
+            overlayChip(label, menuEditMode && onToolbar) {
+                if (menuEditMode) {
+                    if (onToolbar) chosen.remove(item.id) else chosen.add(item.id)
+                    settings.toolbarItems = chosen
+                    showToolbarMenu()
+                } else {
+                    closeOverlay()
+                    item.run()
+                }
+            }
+        }
+        showOverlay("メニュー", pencil, chipGrid(chips))
+    }
+
+    private fun showPhrasesPanel() {
+        val phrases = listOf(
+            "ありがとうございます", "よろしくお願いします", "お疲れ様です", "了解です",
+            "少々お待ちください", "確認します", "すみません", "おはようございます",
+            "こんばんは", "おやすみなさい",
+        )
+        val chips = phrases.map { phrase ->
+            overlayChip(phrase, false) {
+                closeOverlay()
                 cancelToggleConfirmTimer()
                 if (isComposing) render(session.submit())
-                currentInputConnection?.commitText(text, 1)
+                currentInputConnection?.commitText(phrase, 1)
                 showIdleActions()
             }
         }
-        view.setActions(actions)
+        showOverlay("定型文", null, chipGrid(chips))
+    }
+
+    /**
+     * Clipboard history over the whole key area: text clips, image clips, and — when the
+     * photo permission is granted — recent screenshots from MediaStore, since Quest
+     * screenshots land as files rather than on the clipboard.
+     */
+    private fun showClipboardPanel() {
+        clipboard.record(clipboardManager)
+        stripContent = StripContent.CLIPBOARD
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        val entries = clipboard.items()
+        if (entries.isEmpty()) {
+            column.addView(TextView(this).apply {
+                text = "クリップボード履歴はまだありません"
+                setTextColor(theme.candidateTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                setPadding(dp(8), dp(12), dp(8), dp(12))
+            })
+        }
+        for (entry in entries) {
+            column.addView(clipboardRow(entry))
+        }
+        val screenshots = recentScreenshots()
+        if (screenshots.isNotEmpty()) {
+            column.addView(TextView(this).apply {
+                text = "最近のスクリーンショット"
+                setTextColor(theme.candidateTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(8), dp(16), dp(8), dp(8))
+            })
+            var row: LinearLayout? = null
+            screenshots.forEachIndexed { index, uri ->
+                if (index % 4 == 0) {
+                    row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    column.addView(row)
+                }
+                val thumb = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    runCatching {
+                        setImageBitmap(
+                            contentResolver.loadThumbnail(uri, android.util.Size(256, 256), null)
+                        )
+                    }
+                    setOnClickListener {
+                        pasteEntry(ClipboardHistory.Entry.Image(uri, "image/png"))
+                    }
+                }
+                row?.addView(
+                    thumb,
+                    LinearLayout.LayoutParams(0, dp(96), 1f)
+                        .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
+                )
+            }
+        } else if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            column.addView(TextView(this).apply {
+                text = "スクリーンショットも出すには、設定の「クリップボード」で写真へのアクセスを許可してください"
+                setTextColor(theme.candidateTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp - 2)
+                setPadding(dp(8), dp(16), dp(8), dp(8))
+            })
+        }
+        showOverlay(
+            CLIPBOARD_LABEL, null,
+            ScrollView(this).apply { addView(column) },
+        )
+    }
+
+    private fun clipboardRow(entry: ClipboardHistory.Entry): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(theme.keyColor)
+            }
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+            setOnClickListener { pasteEntry(entry) }
+        }
+        when (entry) {
+            is ClipboardHistory.Entry.Text -> row.addView(TextView(this).apply {
+                text = entry.text.replace(Regex("\\s+"), " ").trim()
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(theme.candidateTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+            })
+            is ClipboardHistory.Entry.Image -> {
+                row.addView(ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    runCatching {
+                        setImageBitmap(
+                            contentResolver.loadThumbnail(
+                                entry.uri, android.util.Size(256, 256), null,
+                            )
+                        )
+                    }
+                }, LinearLayout.LayoutParams(dp(96), dp(64)))
+                row.addView(TextView(this).apply {
+                    text = "画像"
+                    setTextColor(theme.candidateTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+                    setPadding(dp(16), 0, 0, 0)
+                })
+            }
+        }
+        return row
+    }
+
+    /** Recent screenshot URIs, or empty without the photo permission. */
+    private fun recentScreenshots(): List<Uri> {
+        if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        return runCatching {
+            val uris = mutableListOf<Uri>()
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf("%Screenshots%"),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                while (cursor.moveToNext() && uris.size < 12) {
+                    uris += ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        cursor.getLong(idColumn),
+                    )
+                }
+            }
+            uris
+        }.onFailure { Log.w(TAG, "screenshot query failed", it) }.getOrDefault(emptyList())
+    }
+
+    private fun pasteEntry(entry: ClipboardHistory.Entry) {
+        cancelToggleConfirmTimer()
+        popupEntry = null
+        popupHandler.removeCallbacks(clearPopup)
+        closeOverlay()
+        if (isComposing) render(session.submit())
+        when (entry) {
+            is ClipboardHistory.Entry.Text ->
+                currentInputConnection?.commitText(entry.text, 1)
+            is ClipboardHistory.Entry.Image -> pasteImage(entry)
+        }
+        lastTableKey = null
+        clientContextValid = false
+        showIdleActions()
+    }
+
+    private fun pasteImage(entry: ClipboardHistory.Entry.Image) {
+        val ic = currentInputConnection ?: return
+        val editorInfo = currentInputEditorInfo
+        val mime = runCatching { contentResolver.getType(entry.uri) }
+            .getOrNull() ?: entry.mimeType
+        val supported = editorInfo?.contentMimeTypes?.any {
+            ClipDescription.compareMimeTypes(mime, it)
+        } == true
+        if (!supported) {
+            showVoiceMessage("このアプリには画像を貼り付けできません")
+            return
+        }
+        val info = InputContentInfoCompat(
+            entry.uri,
+            ClipDescription("image", arrayOf(mime)),
+            null,
+        )
+        val ok = runCatching {
+            InputConnectionCompat.commitContent(
+                ic, editorInfo, info,
+                InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null,
+            )
+        }.getOrDefault(false)
+        if (!ok) showVoiceMessage("画像を貼り付けできませんでした")
     }
 
     private fun chipLabel(text: String): String {
@@ -1100,5 +1502,8 @@ class ZinnaImeService : InputMethodService() {
 
         /** How long a voice status message stays in the strip. */
         private const val VOICE_MESSAGE_MS = 1800L
+
+        /** How long a just-copied clipping pops up on the idle strip. */
+        private const val CLIP_POPUP_MS = 8000L
     }
 }

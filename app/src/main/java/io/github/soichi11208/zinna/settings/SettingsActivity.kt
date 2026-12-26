@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +73,24 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Category-menu settings, Gboard/Samsung style: a top list of categories, each opening
+ * its own screen. Plain state switching rather than a navigation library — the tree is
+ * two levels deep and every card already manages its own state.
+ */
+private enum class SettingsCategory(val title: String, val subtitle: String) {
+    INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズ"),
+    JAPANESE("日本語入力", "フリック感度、スペースキー、学習"),
+    QWERTY("QWERTY", "数字行、自動大文字化、入力音と振動"),
+    VOICE("音声入力", "マイク許可、語尾の？対策"),
+    APPEARANCE("外観", "背景画像、キー不透明度"),
+    CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
+    DICTIONARY("辞書・学習", "ユーザー辞書"),
+    BACKUP("バックアップ", "プロフィールの書き出し／読み込み"),
+    INFO("情報", "エンジン、配列、テーマ、キーボードの有効化"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -78,6 +98,9 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
     val engineStatus = remember { describeEngine(context) }
     val layouts = remember { repository.availableLayoutIds() }
     val themes = remember { repository.availableThemeIds() }
+    var category by remember { mutableStateOf<SettingsCategory?>(null) }
+
+    BackHandler(enabled = category != null) { category = null }
 
     Column(
         modifier = modifier
@@ -86,46 +109,137 @@ private fun SettingsScreen(modifier: Modifier = Modifier) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("zinna-IME", style = MaterialTheme.typography.headlineMedium)
-
-        InfoCard(title = "変換エンジン", body = engineStatus)
-        InfoCard(title = "追加辞書", body = describeDictionaries(context))
-        InfoCard(title = "配列", body = layouts.joinToString(", ").ifEmpty { "(なし)" })
-        InfoCard(title = "テーマ", body = themes.joinToString(", ").ifEmpty { "(なし)" })
-
-        UserDictionaryCard()
-
-        BackupCard()
-
-        KeyboardCard()
-
-        JapaneseInputCard()
-
-        QwertyCard()
-
-        VoiceCard()
-
-        AppearanceCard()
-
-        TestInputField()
-
-        Button(
-            onClick = {
-                context.startActivity(
-                    Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val current = category
+        if (current == null) {
+            Text("zinna-IME 設定", style = MaterialTheme.typography.headlineMedium)
+            for (entry in SettingsCategory.entries) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { category = entry },
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                        Text(entry.subtitle, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            TestInputField()
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = { category = null }) { Text("← 戻る") }
+                Text(
+                    "  " + current.title,
+                    style = MaterialTheme.typography.headlineSmall,
                 )
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("キーボードを有効化") }
+            }
+            when (current) {
+                SettingsCategory.INPUT -> {
+                    KeyboardCard()
+                    TestInputField()
+                }
+                SettingsCategory.JAPANESE -> JapaneseInputCard()
+                SettingsCategory.QWERTY -> QwertyCard()
+                SettingsCategory.VOICE -> VoiceCard()
+                SettingsCategory.APPEARANCE -> AppearanceCard()
+                SettingsCategory.CLIPBOARD -> ClipboardCard()
+                SettingsCategory.DICTIONARY -> {
+                    UserDictionaryCard()
+                    InfoCard(
+                        title = "変換の学習",
+                        body = "学習の有効／無効と学習データの削除は「日本語入力」にあります",
+                    )
+                }
+                SettingsCategory.BACKUP -> BackupCard()
+                SettingsCategory.INFO -> {
+                    InfoCard(title = "変換エンジン", body = engineStatus)
+                    InfoCard(title = "追加辞書", body = describeDictionaries(context))
+                    InfoCard(
+                        title = "配列",
+                        body = layouts.joinToString(", ").ifEmpty { "(なし)" },
+                    )
+                    InfoCard(
+                        title = "テーマ",
+                        body = themes.joinToString(", ").ifEmpty { "(なし)" },
+                    )
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("キーボードを有効化") }
+                    Button(
+                        onClick = {
+                            val imm = context.getSystemService(
+                                Context.INPUT_METHOD_SERVICE
+                            ) as InputMethodManager
+                            imm.showInputMethodPicker()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("キーボードを選択") }
+                }
+            }
+        }
+    }
+}
 
-        Button(
-            onClick = {
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("キーボードを選択") }
+@Composable
+private fun ClipboardCard() {
+    val context = LocalContext.current
+    val settings = remember { ImeSettings(context) }
+    var popup by remember { mutableStateOf(settings.clipboardPopup) }
+    var photoGranted by remember {
+        mutableStateOf(
+            context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val requestPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { photoGranted = it }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("クリップボード", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "履歴は候補バーの☰メニューやツールバーの「クリップボード」から、" +
+                    "キーボード面いっぱいのパネルで開きます。履歴はメモリ上だけに保持され、" +
+                    "アプリを終了すると消えます",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SwitchRow(
+                title = "直近コピーのポップアップ",
+                body = "コピーした直後にツールバーの先頭へ貼り付けチップを出し、" +
+                    "ワンタップで貼れるようにします",
+                checked = popup,
+                onCheckedChange = { popup = it; settings.clipboardPopup = it },
+            )
+            HorizontalDivider()
+            Text("スクリーンショット", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Questのスクリーンショットはクリップボードではなくファイルに保存されるため、" +
+                    "履歴パネルに出すには写真へのアクセス許可が必要です",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (photoGranted) {
+                Text("写真へのアクセスは許可されています", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Button(
+                    onClick = {
+                        requestPhoto.launch(Manifest.permission.READ_MEDIA_IMAGES)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("写真へのアクセスを許可する") }
+            }
+        }
     }
 }
 

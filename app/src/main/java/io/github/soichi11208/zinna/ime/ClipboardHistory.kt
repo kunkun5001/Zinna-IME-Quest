@@ -2,17 +2,19 @@ package io.github.soichi11208.zinna.ime
 
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.net.Uri
 import android.util.Log
 
 /**
- * Recent clipboard text, offered on the candidate strip when there is nothing to convert.
+ * Recent clipboard entries, offered from the toolbar when there is nothing to convert.
  *
  * **Held in memory only, and deliberately so.** Everything else this keyboard remembers about the
  * user is written to disk under a Keystore key, but the clipboard is different in kind: it is where
  * password managers put passwords, where banking apps put account numbers, and none of it was
  * typed here on purpose. Keeping it for the life of the process gives the feature its use — the
  * clip is still there when you switch apps to paste it — without creating a file of the user's
- * secrets that outlives the reason they were copied.
+ * secrets that outlives the reason they were copied. Image clips are held as their content URI
+ * only; the bytes stay wherever the copying app put them.
  *
  * The default input method is exempt from the background clipboard-access ban. The service
  * records clipboard changes and also polls every 250 ms for the lifetime of the service,
@@ -20,10 +22,15 @@ import android.util.Log
  */
 class ClipboardHistory(private val limit: Int = LIMIT) {
 
-    private val entries = ArrayDeque<String>()
+    sealed interface Entry {
+        data class Text(val text: String) : Entry
+        data class Image(val uri: Uri, val mimeType: String) : Entry
+    }
+
+    private val entries = ArrayDeque<Entry>()
 
     /** Most recent first. */
-    fun items(): List<String> = entries.toList()
+    fun items(): List<Entry> = entries.toList()
 
     fun clear() = entries.clear()
 
@@ -33,29 +40,48 @@ class ClipboardHistory(private val limit: Int = LIMIT) {
      * Skips clips the source marked sensitive — password managers set that flag precisely so
      * keyboards do not do what this class does.
      */
-    fun record(clipboard: ClipboardManager?): Boolean = readText(clipboard)?.let(::add) ?: false
+    fun record(clipboard: ClipboardManager?): Boolean = readEntry(clipboard)?.let(::add) ?: false
 
     /** The bookkeeping half of [record], separated so it can be tested without a live clipboard. */
-    internal fun add(text: String): Boolean {
-        if (text.isEmpty() || entries.firstOrNull() == text) return false
+    internal fun add(entry: Entry): Boolean {
+        if (entry is Entry.Text && entry.text.isEmpty()) return false
+        if (entries.firstOrNull() == entry) return false
         // A re-copy of something already held moves it to the front instead of duplicating it.
-        entries.remove(text)
-        entries.addFirst(text)
+        entries.remove(entry)
+        entries.addFirst(entry)
         while (entries.size > limit) entries.removeLast()
         return true
     }
 
+    internal fun add(text: String): Boolean = add(Entry.Text(text))
+
     companion object {
         /** Reads off the UI thread without touching the history, which stays owned by the UI thread. */
-        internal fun readText(clipboard: ClipboardManager?): String? = runCatching {
+        internal fun readEntry(clipboard: ClipboardManager?): Entry? = runCatching {
             val clip = clipboard?.primaryClip ?: return@runCatching null
             if (isSensitive(clip.description)) return@runCatching null
-            (0 until clip.itemCount)
+            // An image clip (a copied screenshot, say) carries a content URI and an image
+            // MIME type; prefer it over the text coercion, which would be a file path.
+            val mimeTypes = clip.description?.let { description ->
+                (0 until description.mimeTypeCount).map { description.getMimeType(it) }
+            }.orEmpty()
+            val imageMime = mimeTypes.firstOrNull { it.startsWith("image/") }
+            if (imageMime != null) {
+                val uri = (0 until clip.itemCount)
+                    .firstNotNullOfOrNull { clip.getItemAt(it)?.uri }
+                if (uri != null) return@runCatching Entry.Image(uri, imageMime)
+            }
+            val text = (0 until clip.itemCount)
                 .mapNotNull { clip.getItemAt(it)?.coerceToText(null)?.toString() }
                 .joinToString("\n")
                 .trim()
                 .takeIf { it.isNotEmpty() }
+            text?.let { Entry.Text(it) }
         }.onFailure { Log.w(TAG, "clipboard unreadable", it) }.getOrNull()
+
+        /** Text-only read, kept for callers that only care about text. */
+        internal fun readText(clipboard: ClipboardManager?): String? =
+            (readEntry(clipboard) as? Entry.Text)?.text
 
         private fun isSensitive(description: ClipDescription?): Boolean {
             val extras = description?.extras ?: return false

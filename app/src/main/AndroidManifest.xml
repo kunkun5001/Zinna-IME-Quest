@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-      RECORD_AUDIO is the one permission, added for voice input through the platform
+      RECORD_AUDIO was the first permission, added for voice input through the platform
       SpeechRecognizer (on Quest, Meta's system recognizer). Conversion itself still runs
       entirely inside libmozc.so against the bundled mozc.data, and there is still no
       INTERNET permission: the app itself has no way to reach the network even if a future
@@ -12,6 +12,12 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Key vibration strength. A normal permission, granted at install. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!--
+      Optional, for showing recent screenshots in the clipboard panel. Quest screenshots
+      land as files, not on the clipboard, so without this the panel can only show what
+      was copied. Requested from the settings screen; the keyboard works without it.
+    -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <!--
       allowBackup is off deliberately. The profile directory holds mozc's conversion-learning

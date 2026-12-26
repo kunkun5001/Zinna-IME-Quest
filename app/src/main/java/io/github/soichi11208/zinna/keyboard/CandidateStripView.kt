@@ -55,6 +55,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 applyTheme(container.getChildAt(i) as TextView)
             }
             applyTheme(micButton)
+            applyTheme(menuButton)
             applyTheme(voiceLabel)
             applyMicState()
             invalidate()
@@ -81,6 +82,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     /** Told when the mic button at the strip's right end is tapped. */
     var micListener: (() -> Unit)? = null
+
+    /** Told when the menu button at the strip's left end is tapped. */
+    var menuListener: (() -> Unit)? = null
 
     private var micListening = false
 
@@ -190,6 +194,15 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** Gboard-style menu button pinned to the left end; opens the toolbar menu. */
+    private val menuButton = TextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        text = "☰"
+        contentDescription = "メニュー"
+        setOnClickListener { vibrate(); menuListener?.invoke() }
+    }
+
     /** Partial recognition result / status line; see [setVoiceStatus]. */
     private val voiceLabel = TextView(context).apply {
         gravity = Gravity.CENTER_VERTICAL
@@ -200,14 +213,16 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     init {
         val micWidth = (64 * resources.displayMetrics.density).toInt()
+        val menuWidth = (56 * resources.displayMetrics.density).toInt()
         // Transparent so the panel behind — colour or the user's background image — shows through.
         addView(oneLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wrapped, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        oneLine.setPadding(0, 0, micWidth, 0)
-        wrapped.setPadding(0, 0, micWidth, 0)
+        oneLine.setPadding(menuWidth, 0, micWidth, 0)
+        wrapped.setPadding(menuWidth, 0, micWidth, 0)
         addView(
             voiceLabel,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+                leftMargin = menuWidth
                 rightMargin = micWidth
             },
         )
@@ -218,7 +233,14 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 rightMargin = (8 * resources.displayMetrics.density).toInt()
             },
         )
+        addView(
+            menuButton,
+            LayoutParams(menuWidth, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            },
+        )
         applyTheme(micButton)
+        applyTheme(menuButton)
         applyTheme(voiceLabel)
         applyMicState()
     }

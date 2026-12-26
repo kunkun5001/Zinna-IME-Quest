@@ -21,7 +21,10 @@ class InputSettingsTest {
     @Test
     fun fontAndEmojiScaleCoercions() {
         assertEquals(0.7f, ImeSettings.coerceKeyLabelFontScale(0.1f))
-        assertEquals(1.5f, ImeSettings.coerceKeyLabelFontScale(9f))
+        // The ceiling is 200%: past the old 150% passes through.
+        assertEquals(1.8f, ImeSettings.coerceKeyLabelFontScale(1.8f))
+        assertEquals(2.0f, ImeSettings.coerceKeyLabelFontScale(2.0f))
+        assertEquals(2.0f, ImeSettings.coerceKeyLabelFontScale(9f))
         assertEquals(0.7f, ImeSettings.coerceEmojiSizeScale(0.1f))
         assertEquals(1.6f, ImeSettings.coerceEmojiSizeScale(9f))
         assertEquals(8, ImeSettings.emojiColumns(0.7f))

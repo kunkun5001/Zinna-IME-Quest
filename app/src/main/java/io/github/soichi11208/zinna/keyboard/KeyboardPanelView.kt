@@ -369,7 +369,33 @@ fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
  * window's exact height, and laying children out past it — the
  * old behaviour, which only capped the measured dimension via
  * resolveSize — leaves the bottom of the keyboard outside the
- * window, clipped. Pure arithmetic, like [cappedBodyHeight].
+ * window, clipped.
+ *
+ * It must also be filled when it is a little larger than the cap.
+ * The cap is a fixed four-row budget, so whenever the window
+ * offers slightly more than that — the Quest panel's height, or
+ * an existing window sized by a taller total — the old rule left
+ * the difference as a transparent gap above the panel: total
+ * height below the offered height, with the window anchored to
+ * the bottom of its surface. Growing the body to the offered
+ * height cannot sink the keyboard, because the total then equals
+ * what was offered instead of exceeding it.
+ *
+ * The growth is bounded, because an AT_MOST offer is a limit, not
+ * a target: on a tall display it can be the whole screen height,
+ * and filling that would blow the keyboard up to natural height
+ * and past the panel the cap exists to stay inside. So under
+ * AT_MOST the body only grows to an offer no larger than
+ * [fillLimitHeight] (the cap plus the preview field's height —
+ * the natural total with the preview showing) or the natural
+ * total, whichever is larger; a larger offer keeps the cap.
+ * Under EXACTLY ([exactHeight]) the offered height is the view's
+ * actual height — resolveSize already reports it as the measured
+ * height — so the body fills it outright rather than leaving the
+ * remainder transparent inside the view. A body with no natural
+ * height (the minimised bar) never grows: there is no key area
+ * to stretch, and the folded bar stays strip-only. Pure
+ * arithmetic, like [cappedBodyHeight].
  */
 fun windowBodyHeight(
     naturalBodyHeight: Int,
@@ -377,12 +403,31 @@ fun windowBodyHeight(
     previewHeight: Int,
     maxTotalHeight: Int,
     availableHeight: Int,
+    exactHeight: Boolean = false,
+    fillLimitHeight: Int = 0,
 ): Int {
-    val cap = minOf(
-        if (maxTotalHeight > 0) maxTotalHeight else Int.MAX_VALUE,
-        availableHeight,
-    )
-    return cappedBodyHeight(naturalBodyHeight, stripHeight, previewHeight, cap)
+    if (naturalBodyHeight <= 0) return 0
+    if (exactHeight) {
+        return (availableHeight - stripHeight - previewHeight).coerceAtLeast(0)
+    }
+    val naturalTotal = previewHeight + stripHeight + naturalBodyHeight
+    val cappedTotal = if (maxTotalHeight > 0) {
+        minOf(maxTotalHeight, naturalTotal)
+    } else {
+        naturalTotal
+    }
+    val targetTotal = when {
+        // Unspecified offer: the cap alone decides, as before.
+        availableHeight == Int.MAX_VALUE -> cappedTotal
+        // Offer below the cap: shrink to it, never sink past it.
+        availableHeight <= cappedTotal -> availableHeight
+        // Offer a little above the cap: fill it, leaving no gap.
+        availableHeight <= maxOf(fillLimitHeight, naturalTotal) -> availableHeight
+        // Offer far above the cap is a display-height limit, not a
+        // panel height to fill; the cap binds.
+        else -> cappedTotal
+    }
+    return (targetTotal - stripHeight - previewHeight).coerceAtLeast(0)
 }
 
 /**
@@ -530,6 +575,20 @@ class KeyboardWindowLayout(
         bodyHeight = windowBodyHeight(
             naturalBody, measuredStripHeight, previewHeight,
             maxTotalHeightPx, availableHeight,
+            exactHeight =
+                MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY,
+            // Grow to an offer up to the natural total with the
+            // preview showing (cap + preview height), even while
+            // the preview itself is hidden and the natural total
+            // is only the cap: that is the range a panel height a
+            // little above the cap falls in, and filling it leaves
+            // no transparent gap above the panel. See
+            // windowBodyHeight for why larger offers keep the cap.
+            fillLimitHeight = if (maxTotalHeightPx > 0) {
+                maxTotalHeightPx + previewHeightPx
+            } else {
+                0
+            },
         )
         if (overlay.visibility != GONE) {
             overlay.measure(
@@ -538,7 +597,8 @@ class KeyboardWindowLayout(
             )
         }
         if (keyboard.visibility != GONE && bodyHeight != keyboardHeight) {
-            // Squeezed by the cap: rows share the height that is left.
+            // Squeezed by the cap, or stretched to fill the offered
+            // height: rows share whatever height the body got.
             keyboard.measure(
                 MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),

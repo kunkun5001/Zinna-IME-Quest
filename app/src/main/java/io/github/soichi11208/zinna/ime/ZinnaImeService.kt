@@ -2383,7 +2383,9 @@ class ZinnaImeService : InputMethodService() {
             }
             val chips = menuItems.map { item ->
                 overlayChip(item.label, item.selected, iconRes = item.iconRes) { }
-                    .also { chip -> installMenuChipDrag(chip, item.id) }
+            }
+            chips.forEachIndexed { index, chip ->
+                installMenuChipDrag(chip, menuItems[index].id, chips)
             }
             val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2428,10 +2430,46 @@ class ZinnaImeService : InputMethodService() {
      * there at the drop position. Dropping anywhere else leaves it in
      * the menu.
      */
-    private fun installMenuChipDrag(chip: TextView, itemId: String) {
+    private fun installMenuChipDrag(
+        chip: TextView,
+        itemId: String,
+        siblings: List<TextView>,
+    ) {
         var downRawX = 0f
         var downRawY = 0f
         var dragging = false
+        // Rest centres of every menu slot, captured at drag start so
+        // the launcher-style shuffle below never reads its own
+        // animated positions back.
+        var slotCenters: List<Pair<Float, Float>> = emptyList()
+        var previewTarget = -1
+        fun animateSiblings(target: Int) {
+            if (target == previewTarget) return
+            previewTarget = target
+            val draggedIndex = siblings.indexOf(chip)
+            siblings.forEachIndexed { index, sibling ->
+                if (sibling === chip) return@forEachIndexed
+                // Slot this sibling ends up in if the dragged chip
+                // lands at [target]: everything between the two
+                // indices slides one slot toward the vacated place
+                // (sideways within a row, down/up across rows).
+                val slot = when {
+                    target < 0 -> index
+                    draggedIndex < target && index in (draggedIndex + 1)..target ->
+                        index - 1
+                    target < draggedIndex && index in target until draggedIndex ->
+                        index + 1
+                    else -> index
+                }
+                val from = slotCenters.getOrNull(index)
+                val to = slotCenters.getOrNull(slot)
+                val tx = if (from != null && to != null) to.first - from.first else 0f
+                val ty = if (from != null && to != null) to.second - from.second else 0f
+                sibling.animate().cancel()
+                sibling.animate().translationX(tx).translationY(ty)
+                    .setDuration(180).start()
+            }
+        }
         chip.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
@@ -2449,12 +2487,51 @@ class ZinnaImeService : InputMethodService() {
                         12 * resources.displayMetrics.density
                     ) {
                         dragging = true
-                        v.alpha = 0.8f
-                        v.bringToFront()
+                        v.alpha = 0.85f
+                        // Never bringToFront(): in a LinearLayout it
+                        // also moves the child to the end, jumping
+                        // the slot (and the preview) sideways.
+                        v.translationZ = dp(8).toFloat()
+                        v.scaleX = 1.06f
+                        v.scaleY = 1.06f
+                        var parent = v.parent
+                        while (parent is android.view.ViewGroup) {
+                            parent.clipChildren = false
+                            parent.clipToPadding = false
+                            parent = parent.parent
+                        }
+                        val location = IntArray(2)
+                        slotCenters = siblings.map { sibling ->
+                            sibling.getLocationOnScreen(location)
+                            (location[0] + sibling.width / 2f) to
+                                (location[1] + sibling.height / 2f)
+                        }
+                        previewTarget = -1
                     }
                     if (dragging) {
                         v.translationX = dx
                         v.translationY = dy
+                        candidateView?.previewExternalToolbarDrag(
+                            itemId, event.rawX, event.rawY,
+                        )
+                        // Shuffle the menu grid only while the chip
+                        // is still over it; once it is up on the
+                        // strip, the strip preview takes over and
+                        // the grid settles back.
+                        val stripBottom = candidateView?.screenBounds()?.bottom
+                        if (stripBottom != null &&
+                            event.rawY <= stripBottom + dp(24)
+                        ) {
+                            animateSiblings(-1)
+                        } else if (slotCenters.isNotEmpty()) {
+                            val nearest = slotCenters.indices.minByOrNull { i ->
+                                val c = slotCenters[i]
+                                val ddx = event.rawX - c.first
+                                val ddy = event.rawY - c.second
+                                ddx * ddx + ddy * ddy
+                            } ?: -1
+                            animateSiblings(nearest)
+                        }
                     }
                     true
                 }
@@ -2465,6 +2542,12 @@ class ZinnaImeService : InputMethodService() {
                     v.translationX = 0f
                     v.translationY = 0f
                     v.alpha = 1f
+                    v.translationZ = 0f
+                    v.scaleX = 1f
+                    v.scaleY = 1f
+                    animateSiblings(-1)
+                    previewTarget = -1
+                    candidateView?.clearExternalToolbarDragPreview()
                     v.parent?.requestDisallowInterceptTouchEvent(false)
                     if (wasDragging &&
                         event.actionMasked == android.view.MotionEvent.ACTION_UP
@@ -2586,7 +2669,7 @@ class ZinnaImeService : InputMethodService() {
         }
         column.addView(opacityLabel)
         column.addView(SeekBar(this).apply {
-            max = 70
+            max = ((ImeSettings.MAX_KEY_OPACITY - ImeSettings.MIN_KEY_OPACITY) * 100).toInt()
             progress = ((settings.keyOpacity - ImeSettings.MIN_KEY_OPACITY) * 100)
                 .toInt().coerceIn(0, max)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {

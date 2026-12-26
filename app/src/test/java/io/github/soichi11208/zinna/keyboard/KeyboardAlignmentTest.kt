@@ -49,6 +49,82 @@ class KeyboardAlignmentTest {
     }
 
     @Test
+    fun windowOfferedHeightAboveCapIsFilledNotLeftAsGap() {
+        // Cap 470, preview 54 + strip 74 + natural body 396 = 524
+        // natural total, fill limit cap + preview = 524. An offer
+        // of 500 — a panel a little taller than the cap — is filled
+        // exactly (body 372, total 500) instead of leaving the
+        // 30px difference as a transparent gap above the panel.
+        // The body is still squeezed below natural, as with the cap.
+        assertEquals(
+            372,
+            windowBodyHeight(396, 74, 54, 470, 500, fillLimitHeight = 524),
+        )
+        // Offer at the natural total: keys reach natural height.
+        assertEquals(
+            396,
+            windowBodyHeight(396, 74, 54, 470, 524, fillLimitHeight = 524),
+        )
+        // A far larger offer is a display-height limit, not a panel
+        // to fill: the cap binds and the total stays 470.
+        assertEquals(
+            342,
+            windowBodyHeight(396, 74, 54, 470, 900, fillLimitHeight = 524),
+        )
+        // Preview hidden: natural total is the cap itself (470), so
+        // filling a 500 offer stretches the body past natural
+        // (426) up to the fill limit, and no further.
+        assertEquals(
+            426,
+            windowBodyHeight(396, 74, 0, 470, 500, fillLimitHeight = 524),
+        )
+        assertEquals(
+            396,
+            windowBodyHeight(396, 74, 0, 470, 600, fillLimitHeight = 524),
+        )
+        // Five-row plane (natural 495) under a 500 offer: filled to
+        // the offer, rows still squeezed well below natural.
+        assertEquals(
+            372,
+            windowBodyHeight(495, 74, 54, 470, 500, fillLimitHeight = 524),
+        )
+        // No body (minimised bar) never grows to fill an offer.
+        assertEquals(
+            0,
+            windowBodyHeight(0, 74, 0, 470, 500, fillLimitHeight = 524),
+        )
+    }
+
+    @Test
+    fun exactWindowHeightIsFilledExactly() {
+        // EXACTLY is the view's actual height: the body fills it
+        // whether it is above the cap and natural height alike...
+        assertEquals(
+            472,
+            windowBodyHeight(
+                396, 74, 54, 470, 600,
+                exactHeight = true, fillLimitHeight = 524,
+            ),
+        )
+        // ...or below the cap, where it shrinks as before.
+        assertEquals(
+            272,
+            windowBodyHeight(
+                396, 74, 54, 470, 400,
+                exactHeight = true, fillLimitHeight = 524,
+            ),
+        )
+        // The minimised bar stays strip-only even under EXACTLY.
+        assertEquals(
+            0,
+            windowBodyHeight(
+                0, 74, 0, 470, 600,
+                exactHeight = true, fillLimitHeight = 524,
+            ),
+        )
+    }
+
+    @Test
     fun leftCentreRight() {
         assertEquals(0, alignedChildLeft(1000, 750, KeyboardAlignment.LEFT))
         assertEquals(125, alignedChildLeft(1000, 750, KeyboardAlignment.CENTER))

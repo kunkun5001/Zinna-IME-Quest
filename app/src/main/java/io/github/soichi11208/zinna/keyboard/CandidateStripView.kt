@@ -6,13 +6,17 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -37,6 +41,76 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
  */
 fun iconOnlySidePaddingPx(chipWidthPx: Int, iconPx: Int): Int =
     ((chipWidthPx - iconPx) / 2).coerceAtLeast(0)
+
+/**
+ * Background colour for the candidate / voice strip band, derived
+ * from the theme's candidate background and key colour.
+ *
+ * The RGB is mostly the candidate background, blended a little
+ * toward the key colour: in the Light and Material You themes the
+ * candidate background equals the panel background, so the plain
+ * colour would draw a band nobody can see, while the blend still
+ * reads as a separate surface and stays clearly behind the key
+ * faces themselves. The alpha follows the key colour's alpha —
+ * which already carries the key-opacity setting — so a background
+ * image shows through the band about as much as through the keys
+ * instead of the band blanking it out, but with a floor: at the
+ * lowest key opacity the candidate / voice text still needs a
+ * surface of its own to sit on. Pure arithmetic (no android.graphics
+ * .Color) so the rule is testable off-device.
+ */
+fun stripBackgroundColor(candidateBackground: Int, keyColor: Int): Int {
+    fun channel(shift: Int): Int {
+        val candidate = (candidateBackground ushr shift) and 0xFF
+        val key = (keyColor ushr shift) and 0xFF
+        return (candidate * 72 + key * 28 + 50) / 100
+    }
+    val candidateAlpha = candidateBackground ushr 24
+    val keyAlpha = keyColor ushr 24
+    val alpha = maxOf(
+        candidateAlpha * keyAlpha / 255,
+        minOf(candidateAlpha, 150),
+    )
+    return (alpha shl 24) or (channel(16) shl 16) or
+        (channel(8) shl 8) or channel(0)
+}
+
+/**
+ * Side inset that keeps the centred toolbar row on the strip's true
+ * centre: both sides reserve the wider fixture's width. Reserving
+ * only each side's own fixture centres the row between the menu
+ * button and the right area instead, so emptying the right area
+ * (mic removed) slid the whole toolbar right by half the
+ * difference.
+ */
+fun balancedToolbarInsetDp(leftFixtureDp: Int, rightFixtureDp: Int): Int =
+    maxOf(leftFixtureDp, rightFixtureDp)
+
+/**
+ * Insertion index for a toolbar drop at [rawX] among items whose
+ * rest centres are [centers]: before the first centre right of the
+ * drop point, appending past the last. This is the same rule the
+ * service applies on drop, so the drag preview's gap opens exactly
+ * where the item will land.
+ */
+fun toolbarDropInsertIndex(centers: List<Float>, rawX: Float): Int {
+    val index = centers.indexOfFirst { rawX < it }
+    return if (index < 0) centers.size else index
+}
+
+/** Slot centres for [slotWidths] laid out as a group centred on [centreX]. */
+fun centredSlotCenters(slotWidths: List<Float>, centreX: Float): List<Float> {
+    var left = centreX - slotWidths.sum() / 2f
+    return slotWidths.map { width ->
+        val centre = left + width / 2f
+        left += width
+        centre
+    }
+}
+
+/** Slot centres for [slotWidths] laid out ending flush at [endX]. */
+fun endAlignedSlotCenters(slotWidths: List<Float>, endX: Float): List<Float> =
+    centredSlotCenters(slotWidths, endX - slotWidths.sum() / 2f)
 
 /**
  * A chip with an icon beside (or instead of) its label.
@@ -172,6 +246,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     var theme: KeyboardTheme = KeyboardTheme.Default
         set(value) {
             field = value
+            applyStripBackground()
             for (i in 0 until container.childCount) {
                 applyTheme(container.getChildAt(i) as TextView)
             }
@@ -255,6 +330,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * keystroke, and the area holds a handful of chips.
      */
     private fun renderRightArea() {
+        // Rebuilt chips (and the reused mic) must not inherit a
+        // drag preview's translations; this also ends an external
+        // (menu-origin) preview when a drop refreshes the area.
+        clearDragPreview()
         rightArea.removeAllViews()
         if (voiceListeningFlag) {
             micButton.tag =
@@ -331,13 +410,36 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * on the scrolling candidate/action area, so chips never slide
      * under either fixture, and re-lays the voice label / paste
      * popup between them.
+     *
+     * The menu fixture is its face plus its 8dp left margin. While
+     * the toolbar actions are on show the row centres as a group
+     * inside this padding (fill-viewport stretches it to the padded
+     * width), so both sides reserve the wider fixture: with each
+     * side reserving only its own, the group centred between the
+     * fixtures and slid right by half the difference when the right
+     * area emptied (mic removed). Candidates are left-aligned and
+     * keep the exact fixture widths, so they use the full width.
      */
     private fun updateStripInsets() {
         val density = resources.displayMetrics.density
-        val menuWidth = (MENU_WIDTH_DP * density).toInt()
-        val rightWidth = (rightAreaWidthDp().coerceAtLeast(8) * density).toInt()
-        oneLine.setPadding(menuWidth, 0, rightWidth, 0)
-        wrapped.setPadding(menuWidth, 0, rightWidth, 0)
+        val leftFixtureDp = MENU_WIDTH_DP + 8
+        val rightFixtureDp = rightAreaWidthDp().coerceAtLeast(8)
+        val leftInsetDp: Int
+        val rightInsetDp: Int
+        if (showingActions) {
+            val balanced = balancedToolbarInsetDp(leftFixtureDp, rightFixtureDp)
+            leftInsetDp = balanced
+            rightInsetDp = balanced
+        } else {
+            leftInsetDp = leftFixtureDp
+            rightInsetDp = rightFixtureDp
+        }
+        oneLine.setPadding(
+            (leftInsetDp * density).toInt(), 0, (rightInsetDp * density).toInt(), 0,
+        )
+        wrapped.setPadding(
+            (leftInsetDp * density).toInt(), 0, (rightInsetDp * density).toInt(), 0,
+        )
         refreshStripLayers()
     }
 
@@ -352,6 +454,12 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * it means. Taps do nothing in this mode.
      */
     var toolbarEditMode: Boolean = false
+        set(value) {
+            field = value
+            // Edit mode ending mid-drag (menu closed, input view
+            // rebuilt) must not leave neighbours shifted aside.
+            if (!value) clearDragPreview()
+        }
 
     /** (toolbar item id, rawX, rawY) for a drag that ended on the strip. */
     var onToolbarEditDrop: ((String, Float, Float) -> Unit)? = null
@@ -361,6 +469,20 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         val loc = IntArray(2)
         getLocationOnScreen(loc)
         return android.graphics.Rect(loc[0], loc[1], loc[0] + width, loc[1] + height)
+    }
+
+    /**
+     * A chip's centre in raw screen coordinates at rest. The
+     * current translation is subtracted: during drag editing the
+     * neighbours are translated aside to open the drop gap, and
+     * the drop arithmetic must keep reading the layout positions,
+     * not the animated ones, or the target slot would chase its
+     * own preview.
+     */
+    private fun restCenterX(child: View): Float {
+        val loc = IntArray(2)
+        child.getLocationOnScreen(loc)
+        return loc[0] + child.width / 2f - child.translationX
     }
 
     /**
@@ -375,9 +497,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             val child = container.getChildAt(i)
             val action = child.tag as? Action ?: continue
             if (action.id.isEmpty()) continue
-            val loc = IntArray(2)
-            child.getLocationOnScreen(loc)
-            result += action.id to (loc[0] + child.width / 2f)
+            result += action.id to restCenterX(child)
         }
         return result
     }
@@ -392,9 +512,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             val child = rightArea.getChildAt(i)
             val action = child.tag as? Action ?: continue
             if (action.id.isEmpty()) continue
-            val loc = IntArray(2)
-            child.getLocationOnScreen(loc)
-            result += action.id to (loc[0] + child.width / 2f)
+            result += action.id to restCenterX(child)
         }
         return result
     }
@@ -415,13 +533,228 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         return loc[0] - 12f * density
     }
 
+    // --- Drag-edit preview: neighbours make room, launcher style ---
+
+    private enum class DragZone { LEFT, RIGHT, MENU }
+
+    /** One chip's slot as captured when a drag starts. */
+    private class DragSlot(
+        val view: View,
+        val id: String,
+        /** Face width plus horizontal margins: the space it reserves. */
+        val slotWidthPx: Float,
+        /** Centre in raw screen coordinates, translation excluded. */
+        val restCenterX: Float,
+    )
+
+    private class DragPreview(
+        val draggedId: String,
+        /** The dragged chip, or null when the drag started in the menu. */
+        val draggedView: View?,
+        val leftSlots: List<DragSlot>,
+        val rightSlots: List<DragSlot>,
+    ) {
+        /** Last (zone, index) the neighbours were shifted for. */
+        var targetZone: DragZone? = null
+        var targetIndex: Int = -1
+    }
+
+    private var dragPreview: DragPreview? = null
+
+    private fun captureSlots(parent: ViewGroup): List<DragSlot> {
+        val slots = mutableListOf<DragSlot>()
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i)
+            val params = child.layoutParams as? ViewGroup.MarginLayoutParams
+            val margins = (params?.leftMargin ?: 0) + (params?.rightMargin ?: 0)
+            slots += DragSlot(
+                view = child,
+                id = (child.tag as? Action)?.id ?: "",
+                slotWidthPx = (child.width + margins).toFloat(),
+                restCenterX = restCenterX(child),
+            )
+        }
+        return slots
+    }
+
+    private fun captureDragPreview(draggedId: String, draggedView: View?) {
+        dragPreview = DragPreview(
+            draggedId = draggedId,
+            draggedView = draggedView,
+            // The left row only holds toolbar items while actions
+            // are on show; beside candidates there is no row to
+            // open a gap in (a drop there appends, as before).
+            leftSlots = if (showingActions) captureSlots(container) else emptyList(),
+            rightSlots = captureSlots(rightArea),
+        )
+    }
+
+    /**
+     * Shifts the neighbours to where they will sit if the dragged
+     * item drops at ([rawX], [rawY]), animated, the way a phone
+     * launcher makes room: items between the old slot and the drop
+     * slot slide one slot over, a cross-zone drag closes the gap
+     * behind it and opens one in the other zone, and dragging down
+     * into the menu closes the gap with nothing opening. Layout
+     * itself never changes during the drag — only translations —
+     * so the dragged chip's own position stays exactly the ray's
+     * movement from where it was grabbed, and the zone/index rule
+     * is the service's drop rule, so the gap matches the result.
+     */
+    private fun updateDragPreview(rawX: Float, rawY: Float) {
+        val preview = dragPreview ?: return
+        val density = resources.displayMetrics.density
+        val bounds = screenBounds()
+        val zone = when {
+            rawY > bounds.bottom + 24 * density -> DragZone.MENU
+            rawX >= rightZoneLeftScreenX() -> DragZone.RIGHT
+            else -> DragZone.LEFT
+        }
+        fun othersOf(slots: List<DragSlot>): List<DragSlot> = slots.filter {
+            it.view !== preview.draggedView && it.id != preview.draggedId
+        }
+        val leftOthers = othersOf(preview.leftSlots)
+        val rightOthers = othersOf(preview.rightSlots)
+        // Insertion position among all slots, but decided by the
+        // id-bearing ones only — the service's drop rule reads
+        // those centres, and a fixture chip without an id (the
+        // secret-mode notice) still occupies its slot in the row
+        // the gap opens in.
+        fun slotInsertAt(others: List<DragSlot>): Int {
+            val bearing = others.filter { it.id.isNotEmpty() }
+            val at = toolbarDropInsertIndex(bearing.map { it.restCenterX }, rawX)
+            return if (at < bearing.size) {
+                others.indexOf(bearing[at])
+            } else {
+                others.size
+            }
+        }
+        val index = when (zone) {
+            DragZone.LEFT -> slotInsertAt(leftOthers)
+            DragZone.RIGHT -> slotInsertAt(rightOthers)
+            DragZone.MENU -> -1
+        }
+        if (preview.targetZone == zone && preview.targetIndex == index) return
+        preview.targetZone = zone
+        preview.targetIndex = index
+
+        // The slot the dragged item will reserve in the target
+        // zone: voice is the round mic in the right area and an
+        // ordinary chip everywhere else.
+        val draggedSlotPx = when {
+            zone == DragZone.RIGHT && preview.draggedId == "voice" ->
+                MIC_SLOT_DP * density
+            zone != DragZone.MENU ->
+                RIGHT_CHIP_SLOT_DP * density
+            else -> 0f
+        }
+        fun finalWidths(others: List<DragSlot>, insertAt: Int): List<Float> {
+            val widths = others.map { it.slotWidthPx }.toMutableList()
+            if (insertAt >= 0) {
+                widths.add(insertAt.coerceIn(0, widths.size), draggedSlotPx)
+            }
+            return widths
+        }
+        // Final centres: the left row re-centres on the strip (or,
+        // wider than the space between the fixtures, keeps its
+        // current left edge and scrolls, as its layout does); the
+        // right area stays flush with the strip's right edge.
+        val leftWidths = finalWidths(leftOthers, if (zone == DragZone.LEFT) index else -1)
+        val balancedInsetPx =
+            balancedToolbarInsetDp(MENU_WIDTH_DP + 8, rightAreaWidthDp()) * density
+        val leftCenters = if (leftWidths.sum() <= width - 2 * balancedInsetPx) {
+            centredSlotCenters(leftWidths, bounds.left + width / 2f)
+        } else {
+            // Overflow: keep the group's current left edge (scroll
+            // offset included) rather than snapping it to the inset.
+            val currentLeftEdge = preview.leftSlots
+                .minOfOrNull { it.restCenterX - it.slotWidthPx / 2f }
+                ?: (bounds.left + balancedInsetPx)
+            centredSlotCenters(
+                leftWidths,
+                currentLeftEdge + leftWidths.sum() / 2f,
+            )
+        }
+        val rightWidths =
+            finalWidths(rightOthers, if (zone == DragZone.RIGHT) index else -1)
+        val rightCenters = endAlignedSlotCenters(rightWidths, bounds.right.toFloat())
+
+        fun shift(others: List<DragSlot>, centers: List<Float>, insertAt: Int) {
+            others.forEachIndexed { i, slot ->
+                val centre = centers[if (insertAt >= 0 && i >= insertAt) i + 1 else i]
+                slot.view.animate().cancel()
+                slot.view.animate()
+                    .translationX(centre - slot.restCenterX)
+                    .setDuration(180L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+        }
+        shift(leftOthers, leftCenters, if (zone == DragZone.LEFT) index else -1)
+        shift(rightOthers, rightCenters, if (zone == DragZone.RIGHT) index else -1)
+    }
+
+    /**
+     * Ends the drag preview at once: neighbours back to their
+     * layout positions, no animation. Instant, not animated,
+     * because the drop that follows rebuilds/recycles these very
+     * chips — a still-running shift would ride onto the next item
+     * a chip becomes. The dragged chip's own transform belongs to
+     * [installEditDrag] and is reset there.
+     */
+    private fun clearDragPreview() {
+        val preview = dragPreview ?: return
+        dragPreview = null
+        for (slot in preview.leftSlots + preview.rightSlots) {
+            if (slot.view === preview.draggedView) continue
+            slot.view.animate().cancel()
+            slot.view.translationX = 0f
+        }
+        if (preview.draggedView != null) translationZ = 0f
+    }
+
+    /**
+     * Preview for a drag that started outside the strip — a menu
+     * chip being dragged up onto the toolbar. The strip's
+     * neighbours make room exactly as for a strip-origin drag.
+     * Call on every move; [clearExternalToolbarDragPreview] on
+     * release/cancel. (A drop that refreshes the strip clears the
+     * preview by itself, via the rebuild paths.)
+     */
+    fun previewExternalToolbarDrag(itemId: String, rawX: Float, rawY: Float) {
+        val current = dragPreview
+        if (current == null || current.draggedId != itemId ||
+            current.draggedView != null
+        ) {
+            clearDragPreview()
+            captureDragPreview(itemId, draggedView = null)
+        }
+        updateDragPreview(rawX, rawY)
+    }
+
+    /** Ends an external drag preview; see [previewExternalToolbarDrag]. */
+    fun clearExternalToolbarDragPreview() {
+        if (dragPreview?.draggedView == null) clearDragPreview()
+    }
+
     /**
      * Makes [view] draggable while [toolbarEditMode] is on. The view
-     * follows the ray by translation; on release it snaps back and the
-     * drop is reported. Returns false from the touch handler when not
-     * editing so ordinary clicks proceed.
+     * follows the ray by translation, keeping the grab offset, so
+     * the chip stays under the ray point that picked it up; on
+     * release it snaps back and the drop is reported. Returns false
+     * from the touch handler when not editing so ordinary clicks
+     * proceed.
+     *
+     * The chip is raised with translationZ, never bringToFront():
+     * in a LinearLayout bringToFront() also moves the child to the
+     * end of the child order, so the layout reflowed under the
+     * drag — the chip's slot jumped to the row's end and the
+     * translation then applied on top of the new slot, which put
+     * the preview a slot-width or more away from the ray. With
+     * translation only, layout is untouched and the preview tracks
+     * the ray exactly.
      */
-    private fun installEditDrag(view: android.view.View, id: () -> String?) {
+    private fun installEditDrag(view: View, id: () -> String?) {
         var downRawX = 0f
         var downRawY = 0f
         var dragging = false
@@ -443,12 +776,23 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                         kotlin.math.hypot(dx, dy) > 12 * resources.displayMetrics.density
                     ) {
                         dragging = true
-                        v.alpha = 0.75f
-                        v.bringToFront()
+                        v.alpha = 0.85f
+                        v.scaleX = 1.06f
+                        v.scaleY = 1.06f
+                        v.translationZ = 24 * resources.displayMetrics.density
+                        // Raise the whole strip over the menu overlay
+                        // below it, so the chip stays visible while
+                        // dragged down into the menu.
+                        translationZ = 24 * resources.displayMetrics.density
+                        captureDragPreview(itemId, v)
                     }
                     if (dragging) {
                         v.translationX = dx
                         v.translationY = dy
+                        // A rebuild mid-drag clears the preview;
+                        // recapture from the new layout and carry on.
+                        if (dragPreview == null) captureDragPreview(itemId, v)
+                        updateDragPreview(event.rawX, event.rawY)
                     }
                     true
                 }
@@ -458,7 +802,14 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                     v.translationX = 0f
                     v.translationY = 0f
                     v.alpha = 1f
+                    v.scaleX = 1f
+                    v.scaleY = 1f
+                    v.translationZ = 0f
                     v.parent?.requestDisallowInterceptTouchEvent(false)
+                    // Neighbours home before the drop is reported:
+                    // the service saves and rebuilds immediately,
+                    // recycling these chips.
+                    clearDragPreview()
                     if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
                         onToolbarEditDrop?.invoke(itemId, event.rawX, event.rawY)
                     }
@@ -618,14 +969,25 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         if (!popupVisible && !labelVisible) return
 
         // Settings (56) + delete (64) + gaps on the left while
-        // listening; just the menu button otherwise.
-        val leftInsetDp = if (voiceListeningFlag) 148 else MENU_WIDTH_DP
+        // listening; just the menu button (face + left margin)
+        // otherwise.
+        var leftInsetDp = if (voiceListeningFlag) 148 else MENU_WIDTH_DP + 8
         // Right area, plus waveform (52) + cancel (60) + fold pill
         // (124) while listening, or just the fold pill while folded.
-        val rightInsetDp = rightAreaWidthDp() + when {
+        var rightInsetDp = rightAreaWidthDp() + when {
             voiceListeningFlag -> 236
             voiceMinimizedFlag -> 124
             else -> 0
+        }
+        if (!voiceListeningFlag && !voiceMinimizedFlag) {
+            // Idle centre layers (the paste popup) centre on the
+            // strip itself, like the toolbar row: balancing the
+            // insets keeps an empty right area from sliding them
+            // right. While listening/folded the space beside the
+            // voice buttons is used as-is instead.
+            val balanced = balancedToolbarInsetDp(leftInsetDp, rightInsetDp)
+            leftInsetDp = balanced
+            rightInsetDp = balanced
         }
         val leftInset = (leftInsetDp * density).toInt()
         val rightInset = (rightInsetDp.coerceAtLeast(8) * density).toInt()
@@ -676,6 +1038,36 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * the background each one wears is decided from this, not from the chip.
      */
     private var showingActions = false
+
+    /**
+     * The strip's own background band, behind candidates, the voice
+     * bar and the toolbar alike. The strip used to be transparent
+     * over the panel, so candidate and voice text floated straight
+     * on the panel colour / background image with nothing marking
+     * the area as its own surface; the toolbar read fine only
+     * because its chips carry key faces. A rounded band inset a
+     * few dp from the strip's edges separates the whole row from
+     * the input field above and the keys below, in a colour derived
+     * from the candidate background (see [stripBackgroundColor] for
+     * the blend and the key-opacity-following alpha). The chips'
+     * key faces are untouched and sit on top of it. The band is the
+     * view background, so it never clips a chip being drag-edited
+     * below the strip.
+     */
+    private fun applyStripBackground() {
+        val density = resources.displayMetrics.density
+        val band = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = theme.keyCornerRadiusDp * density
+            setColor(stripBackgroundColor(theme.candidateBackgroundColor, theme.keyColor))
+        }
+        val inset = (4 * density).toInt()
+        // LayerDrawable rather than InsetDrawable's four-inset
+        // constructor, which needs API 26 against minSdk 24.
+        background = LayerDrawable(arrayOf<Drawable>(band)).apply {
+            setLayerInset(0, inset, inset, inset, inset)
+        }
+    }
 
     /** Key-faced background for toolbar chips: key colour, key corner radius. */
     private fun toolbarChipBackground(): GradientDrawable = GradientDrawable().apply {
@@ -999,13 +1391,27 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         installEditDrag(micButton) { "voice" }
         // A chip being drag-edited follows the ray below the strip
         // into the menu; clipping it at the strip's edge would hide
-        // exactly the part that shows where it will land.
+        // exactly the part that shows where it will land. Every
+        // ancestor between the chip and the strip must opt out, not
+        // just the strip: the scroll views and the row/grid clip by
+        // default, which cut the dragged chip off at the strip's
+        // bottom edge (and at the scroll padding) mid-drag.
         clipChildren = false
         clipToPadding = false
         rightArea.clipChildren = false
         rightArea.clipToPadding = false
+        row.clipChildren = false
+        row.clipToPadding = false
+        grid.clipChildren = false
+        grid.clipToPadding = false
+        oneLine.clipChildren = false
+        oneLine.clipToPadding = false
+        wrapped.clipChildren = false
+        wrapped.clipToPadding = false
+        // The candidate / voice band (see applyStripBackground);
+        // the service re-applies it by setting the real theme.
+        applyStripBackground()
         val menuWidth = (MENU_WIDTH_DP * resources.displayMetrics.density).toInt()
-        // Transparent so the panel behind — colour or the user's background image — shows through.
         addView(oneLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wrapped, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(
@@ -1186,7 +1592,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      */
     fun setCandidates(candidates: List<MozcSession.Candidate>, focusedIndex: Int) {
         hidePastePopup()
+        // Chips are recycled below; a drag preview's translations
+        // must not ride onto whatever a chip becomes next.
+        clearDragPreview()
         showingActions = false
+        updateStripInsets()
         row.gravity = Gravity.CENTER_VERTICAL
         detachTrailing()
         while (container.childCount > candidates.size) {
@@ -1244,7 +1654,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * differs, so the click path can tell an action from a candidate.
      */
     fun setActions(actions: List<Action>) {
+        clearDragPreview()
         showingActions = true
+        updateStripInsets()
         // Centred as a group with air between the faces: icon-only chips
         // packed edge to edge read as one smear at ray distance.
         row.gravity = Gravity.CENTER

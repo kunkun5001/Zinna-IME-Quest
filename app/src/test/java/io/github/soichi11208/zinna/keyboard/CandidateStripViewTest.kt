@@ -3,6 +3,11 @@ package io.github.soichi11208.zinna.keyboard
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+private fun assertFloats(expected: List<Float>, actual: List<Float>) {
+    assertEquals(expected.size, actual.size)
+    expected.zip(actual).forEach { (e, a) -> assertEquals(e, a, 0.001f) }
+}
+
 class CandidateStripViewTest {
 
     @Test
@@ -16,6 +21,66 @@ class CandidateStripViewTest {
         // Icon as wide as the chip, or wider: no padding, no negative.
         assertEquals(0, iconOnlySidePaddingPx(28, 28))
         assertEquals(0, iconOnlySidePaddingPx(20, 28))
+    }
+
+    @Test
+    fun stripBandBlendsCandidateTowardKeyAndFollowsKeyAlpha() {
+        // Nebia candidate #1E1830 blended 28% toward key #2E2450,
+        // alpha from the key colour at the default 0.85 opacity
+        // (216): the band separates from the panel while a
+        // background image still shows through it like the keys.
+        assertEquals(
+            0xD8221B39.toInt(),
+            stripBackgroundColor(0xFF1E1830.toInt(), 0xD82E2450.toInt()),
+        )
+        // At the lowest key opacity (alpha 77) the alpha floor
+        // keeps candidate/voice text on a surface of its own.
+        assertEquals(
+            0x96221B39.toInt(),
+            stripBackgroundColor(0xFF1E1830.toInt(), 0x4D2E2450),
+        )
+        // A transparent candidate background stays transparent.
+        assertEquals(
+            0,
+            stripBackgroundColor(0x001E1830, 0xD82E2450.toInt()) ushr 24,
+        )
+    }
+
+    @Test
+    fun balancedInsetKeepsToolbarCentredWithEmptyRightArea() {
+        // Menu fixture 64dp, right area empty (8dp): both sides
+        // reserve 64, so the centred row sits on the strip's true
+        // centre instead of sliding right.
+        assertEquals(64, balancedToolbarInsetDp(64, 8))
+        // Mic present: 64 against 64, unchanged.
+        assertEquals(64, balancedToolbarInsetDp(64, 64))
+        // A wider right area balances the left side up to match.
+        assertEquals(148, balancedToolbarInsetDp(64, 148))
+    }
+
+    @Test
+    fun dropInsertIndexMatchesServiceRule() {
+        val centers = listOf(100f, 200f, 300f)
+        assertEquals(0, toolbarDropInsertIndex(centers, 50f))
+        assertEquals(1, toolbarDropInsertIndex(centers, 100f))
+        assertEquals(2, toolbarDropInsertIndex(centers, 250f))
+        assertEquals(3, toolbarDropInsertIndex(centers, 400f))
+        assertEquals(0, toolbarDropInsertIndex(emptyList(), 400f))
+    }
+
+    @Test
+    fun slotCentersForPreviewShift() {
+        // Two 84dp slots centred on 500.
+        assertFloats(
+            listOf(458f, 542f),
+            centredSlotCenters(listOf(84f, 84f), 500f),
+        )
+        // Chip + mic slots flush with a right edge at 1000.
+        assertFloats(
+            listOf(894f, 968f),
+            endAlignedSlotCenters(listOf(84f, 64f), 1000f),
+        )
+        assertFloats(emptyList(), centredSlotCenters(emptyList(), 500f))
     }
 
     @Test

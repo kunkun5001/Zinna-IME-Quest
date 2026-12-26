@@ -58,7 +58,8 @@ class ImeSettings(context: Context) {
      *
      * Opaque keys hide a background image completely — it only showed in the gaps. Slightly
      * translucent by default so the image reads through the keys while labels stay fully
-     * opaque; the floor keeps the key faces visible enough to aim a ray at.
+     * opaque. The range runs to fully transparent (0): labels alone mark the keys, for a
+     * background image that should show through untouched.
      */
     var keyOpacity: Float
         get() = coerceKeyOpacity(prefs.getFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY))
@@ -789,7 +790,7 @@ class ImeSettings(context: Context) {
 
         const val DEFAULT_BACKGROUND_OPACITY = 0.45f
         const val DEFAULT_KEY_OPACITY = 0.85f
-        const val MIN_KEY_OPACITY = 0.3f
+        const val MIN_KEY_OPACITY = 0f
         const val MAX_KEY_OPACITY = 1.0f
 
         /** Clamps a stored or slider-supplied key opacity into the supported range. */
@@ -829,7 +830,7 @@ class ImeSettings(context: Context) {
 
         const val DEFAULT_KEY_LABEL_FONT_SCALE = 1.0f
         const val MIN_KEY_LABEL_FONT_SCALE = 0.7f
-        const val MAX_KEY_LABEL_FONT_SCALE = 1.5f
+        const val MAX_KEY_LABEL_FONT_SCALE = 2.0f
         fun coerceKeyLabelFontScale(value: Float): Float =
             value.coerceIn(MIN_KEY_LABEL_FONT_SCALE, MAX_KEY_LABEL_FONT_SCALE)
 

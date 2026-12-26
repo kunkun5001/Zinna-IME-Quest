@@ -207,6 +207,18 @@ sealed interface KeyAction {
     @Serializable
     @SerialName("ime_picker")
     data object ShowImePicker : KeyAction
+
+    /**
+     * Open this IME's settings screen.
+     *
+     * Not bound to any key in the bundled layouts: the view emits it when a layout-switch key
+     * （英数 and its counterparts) is long-pressed, the way Gboard hides settings behind a
+     * long-press rather than spending a key on it. It exists as an action so hand-written
+     * layouts can also put it on a key of their own.
+     */
+    @Serializable
+    @SerialName("settings")
+    data object OpenSettings : KeyAction
 }
 
 enum class KeyStyle { CHARACTER, MODIFIER, ACTION }

@@ -156,15 +156,20 @@ class ZinnaImeService : InputMethodService() {
         ) {
             // An IME service cannot request permissions; the settings screen can.
             showVoiceMessage("マイクの許可が必要です。設定画面を開きます")
-            runCatching {
-                startActivity(
-                    Intent(this, SettingsActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }.onFailure { Log.w(TAG, "could not open settings for mic permission", it) }
+            openSettings()
             return
         }
         startVoiceInput()
+    }
+
+    /** Opens the settings screen. From a service this needs a new task. */
+    private fun openSettings() {
+        runCatching {
+            startActivity(
+                Intent(this, SettingsActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure { Log.w(TAG, "could not open settings", it) }
     }
 
     private fun startVoiceInput() {
@@ -575,6 +580,9 @@ class ZinnaImeService : InputMethodService() {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
             }
+
+            // Long-press on a layout-switch key, emitted by the view.
+            is KeyAction.OpenSettings -> openSettings()
         }
         // Anything that is not a character ends the run, so the key after it starts a new one.
         if (output.action !is KeyAction.Input) lastTableKey = null

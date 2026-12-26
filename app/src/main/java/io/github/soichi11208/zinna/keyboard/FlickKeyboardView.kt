@@ -129,6 +129,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
+    private var longPressRunnable: Runnable? = null
 
     private val flickThresholdPx: Float
         get() = flickThresholdDp * resources.displayMetrics.density
@@ -362,6 +363,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
             MotionEvent.ACTION_CANCEL -> {
                 cancelRepeat()
+                cancelLongPress()
                 activeTouches.clear()
                 invalidate()
             }
@@ -386,10 +388,15 @@ class FlickKeyboardView @JvmOverloads constructor(
         activeTouches.values.forEach { commit(it) }
         activeTouches.clear()
         cancelRepeat()
+        cancelLongPress()
 
         val touch = Touch(key, x, y)
         activeTouches[pointerId] = touch
         if (theme.hapticFeedback) performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+
+        if (key.spec.center.action is KeyAction.SwitchLayout) {
+            scheduleSettingsLongPress(touch)
+        }
 
         if (key.spec.repeatable) {
             // Repeatable keys fire on press, not on release. Backspace has to delete the moment it
@@ -408,8 +415,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         val direction = resolveDirection(touch, x, y)
         if (direction != touch.direction) {
             touch.direction = direction
-            // Once the finger leaves the centre the key is no longer a hold-to-repeat candidate.
+            // Once the finger leaves the centre the key is no longer a hold-to-repeat candidate,
+            // and a flick is not a long-press either.
             cancelRepeat()
+            cancelLongPress()
             invalidate()
         }
     }
@@ -417,6 +426,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     private fun onPointerUp(pointerId: Int) {
         val touch = activeTouches.remove(pointerId) ?: return
         cancelRepeat()
+        cancelLongPress()
         commit(touch)
         invalidate()
     }
@@ -516,8 +526,40 @@ class FlickKeyboardView @JvmOverloads constructor(
         repeatRunnable = null
     }
 
+    /**
+     * Long-pressing a layout-switch key （英数 and its counterparts on the other planes) opens
+     * settings, the way Gboard hides it. A plain tap still switches layout on release; once
+     * the long-press fires, the touch is marked fired-on-press so the release does not also
+     * switch. Moving into a flick direction cancels it, like hold-to-repeat.
+     */
+    private fun scheduleSettingsLongPress(touch: Touch) {
+        val runnable = Runnable {
+            longPressRunnable = null
+            if (touch.direction != FlickDirection.CENTER) return@Runnable
+            if (!activeTouches.values.contains(touch)) return@Runnable
+            touch.firedOnPress = true
+            if (theme.hapticFeedback) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            }
+            listener?.onKeyOutput(
+                KeyOutput(label = "設定", action = KeyAction.OpenSettings),
+                touch.key.spec,
+                FlickDirection.CENTER,
+            )
+            invalidate()
+        }
+        longPressRunnable = runnable
+        handler.postDelayed(runnable, LONG_PRESS_MS)
+    }
+
+    private fun cancelLongPress() {
+        longPressRunnable?.let { handler.removeCallbacks(it) }
+        longPressRunnable = null
+    }
+
     override fun onDetachedFromWindow() {
         cancelRepeat()
+        cancelLongPress()
         super.onDetachedFromWindow()
     }
 
@@ -529,6 +571,9 @@ class FlickKeyboardView @JvmOverloads constructor(
         private const val SHIFT_LOCKED_LABEL = "⇪"
         /** How long the key must be held before it starts repeating. */
         private const val REPEAT_DELAY_MS = 400L
+
+        /** How long a layout-switch key must be held before it opens settings instead. */
+        private const val LONG_PRESS_MS = 500L
 
         /**
          * Gap between repeats. Explicit rather than ViewConfiguration.getKeyRepeatDelay(), which

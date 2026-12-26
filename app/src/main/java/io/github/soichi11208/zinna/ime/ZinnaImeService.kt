@@ -28,6 +28,7 @@ import androidx.core.view.doOnAttach
 import androidx.core.view.updatePadding
 import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.keyboard.CandidateStripView
+import io.github.soichi11208.zinna.keyboard.CenteredWidthLayout
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -409,7 +410,12 @@ class ZinnaImeService : InputMethodService() {
         keyboardView = keyboard
         builtFromRevision = settings.revision
         loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
-        return root
+        // The panel sits centred at a fraction of the window width rather than stretched
+        // across it. The candidate strip is inside the panel, so the voice-minimised bar
+        // follows the same width without any special casing.
+        return CenteredWidthLayout(this, settings.keyboardWidthScale).apply {
+            addView(root)
+        }
     }
 
     /**

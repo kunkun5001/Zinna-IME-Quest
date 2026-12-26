@@ -347,6 +347,7 @@ private fun KeyboardCard() {
         mutableStateOf(settings.toggleConfirmDelayMs.toFloat())
     }
     var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
+    var widthScale by remember { mutableStateOf(settings.keyboardWidthScale) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -482,6 +483,24 @@ private fun KeyboardCard() {
                 onValueChange = { heightScale = it },
                 onValueChangeFinished = { settings.keyHeightScale = heightScale },
                 valueRange = ImeSettings.MIN_KEY_HEIGHT_SCALE..ImeSettings.MAX_KEY_HEIGHT_SCALE,
+            )
+
+            Text(
+                "キーボード幅  ${(widthScale * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "キーボード全体の横幅。Questでは画面いっぱいに広げると大きすぎるので、" +
+                    "中央に寄せてこの割合で表示します",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = widthScale,
+                onValueChange = { widthScale = it },
+                onValueChangeFinished = { settings.keyboardWidthScale = widthScale },
+                valueRange = ImeSettings.MIN_KEYBOARD_WIDTH_SCALE..
+                    ImeSettings.MAX_KEYBOARD_WIDTH_SCALE,
+                steps = 9,
             )
         }
     }

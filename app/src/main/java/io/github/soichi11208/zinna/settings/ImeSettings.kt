@@ -67,6 +67,26 @@ class ImeSettings(context: Context) {
             .apply()
 
     /**
+     * Fraction of the IME window's width the keyboard panel occupies, centred.
+     *
+     * A phone keyboard wants the full width; a Quest panel does not. The IME window there is
+     * far wider than a 12-key layout needs, so at full width the keys stretch into long bars
+     * and the ray has to travel across all of it. Three quarters is the default compromise —
+     * keys stay large, the panel stops dominating the view — and the margins either side are
+     * transparent, so the world shows through where the keyboard is not.
+     */
+    var keyboardWidthScale: Float
+        get() = coerceKeyboardWidthScale(
+            prefs.getFloat(KEY_WIDTH_SCALE, DEFAULT_KEYBOARD_WIDTH_SCALE)
+        )
+        set(value) {
+            prefs.edit()
+                .putFloat(KEY_WIDTH_SCALE, coerceKeyboardWidthScale(value))
+                .apply()
+            bumpRevision()
+        }
+
+    /**
      * Flick, qwerty, or one of each. See [KeyboardStyle].
      *
      * Stored by name so adding a combination later does not invalidate what is on disk; an
@@ -198,6 +218,7 @@ class ImeSettings(context: Context) {
         const val BACKGROUND_DIR = "backgrounds"
         private const val BACKGROUND_FILE = "keyboard_background"
         private const val KEY_HEIGHT_SCALE = "key_height_scale"
+        private const val KEY_WIDTH_SCALE = "keyboard_width_scale"
         private const val KEY_KEYBOARD_STYLE = "keyboard_style"
         private const val KEY_FLICK_GUIDE = "flick_guide_style"
         private const val KEY_SYMBOL_ALL_DIRECTIONS = "symbol_all_directions"
@@ -218,5 +239,13 @@ class ImeSettings(context: Context) {
         const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
         const val MIN_KEY_HEIGHT_SCALE = 0.7f
         const val MAX_KEY_HEIGHT_SCALE = 1.5f
+
+        const val DEFAULT_KEYBOARD_WIDTH_SCALE = 0.75f
+        const val MIN_KEYBOARD_WIDTH_SCALE = 0.5f
+        const val MAX_KEYBOARD_WIDTH_SCALE = 1.0f
+
+        /** Clamps a stored or slider-supplied width scale into the supported range. */
+        fun coerceKeyboardWidthScale(value: Float): Float =
+            value.coerceIn(MIN_KEYBOARD_WIDTH_SCALE, MAX_KEYBOARD_WIDTH_SCALE)
     }
 }

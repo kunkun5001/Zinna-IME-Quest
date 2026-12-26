@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import java.io.File
 import kotlin.math.max
@@ -84,5 +85,53 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
             file.absolutePath,
             BitmapFactory.Options().apply { inSampleSize = sample },
         )
+    }
+}
+
+/**
+ * Centres the keyboard panel at a fraction of the IME window's width.
+ *
+ * On a Quest the IME window is far wider than a 12-key layout needs, and a panel stretched
+ * across all of it turns every key into a long bar. This container measures its single child
+ * at [widthFraction] of the available width and centres it; the margins either side stay
+ * transparent so the world shows through, and taps there land on this container and do
+ * nothing rather than falling through to whatever is behind the keyboard.
+ *
+ * The fraction is of the window, not the display, so it means the same thing whatever size
+ * panel the system hands the IME.
+ */
+@SuppressLint("ViewConstructor")
+class CenteredWidthLayout(context: Context, private val widthFraction: Float) :
+    FrameLayout(context) {
+
+    init {
+        // The flick guide draws above the keyboard, over the candidate strip; clipping here
+        // would cut it off at the panel's edge.
+        clipChildren = false
+        clipToPadding = false
+        // Swallow taps in the transparent margins.
+        isClickable = true
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val child = getChildAt(0)
+        if (child == null || MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        val availableWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val panelWidth = (availableWidth * widthFraction.coerceIn(0f, 1f)).toInt()
+            .coerceAtLeast(1)
+        child.measure(
+            MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY),
+            heightMeasureSpec,
+        )
+        setMeasuredDimension(availableWidth, child.measuredHeight)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val child = getChildAt(0) ?: return
+        val childLeft = (width - child.measuredWidth) / 2
+        child.layout(childLeft, 0, childLeft + child.measuredWidth, child.measuredHeight)
     }
 }

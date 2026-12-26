@@ -36,6 +36,8 @@ import android.speech.SpeechRecognizer
 import android.text.SpannableString
 import android.text.TextUtils
 import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.util.Log
 import android.view.View
@@ -51,6 +53,8 @@ import androidx.core.view.doOnAttach
 import androidx.core.view.updatePadding
 import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.keyboard.CandidateStripView
+import io.github.soichi11208.zinna.keyboard.IconChipTextView
+import io.github.soichi11208.zinna.keyboard.InputFieldView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
@@ -104,7 +108,7 @@ class ZinnaImeService : InputMethodService() {
     private var candidateView: CandidateStripView? = null
 
     /** Independent input field above the strip; see [refreshInputPreview]. */
-    private var inputPreviewView: TextView? = null
+    private var inputPreviewView: InputFieldView? = null
 
     /** The spare-column panel beside the keys, when the setting asks for one. */
     private var sidePanelView: View? = null
@@ -748,21 +752,23 @@ class ZinnaImeService : InputMethodService() {
         // instead of only in the app behind the keyboard. Its height and
         // any strip growth come out of the key area under the total cap
         // below, so the window itself never grows past the default size.
-        val preview = TextView(this).apply {
+        val preview = InputFieldView(this).apply {
             setTextColor(this@ZinnaImeService.theme.candidateTextColor)
+            setHintTextColor(this@ZinnaImeService.theme.candidateTextColor)
+            cursorColor = this@ZinnaImeService.theme.keyPressedColor
             setTextSize(
                 TypedValue.COMPLEX_UNIT_SP,
                 this@ZinnaImeService.theme.labelSizeSp + 2f,
             )
             gravity = Gravity.CENTER_VERTICAL
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.START
             setPadding(dp(16), 0, dp(16), 0)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(this@ZinnaImeService.theme.candidateBackgroundColor)
             }
-            text = INPUT_PREVIEW_PLACEHOLDER
+            // A hint, not text: the field itself is the input field,
+            // caret and all, even before anything is typed.
+            hint = INPUT_PREVIEW_PLACEHOLDER
             visibility = if (settings.showInputPreview) View.VISIBLE else View.GONE
         }
         inputPreviewView = preview
@@ -949,6 +955,9 @@ class ZinnaImeService : InputMethodService() {
             oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd,
         )
         clientContextValid = false
+        // The caret may have moved without us typing (ray tap in the
+        // app, cursor pad); the field must follow it.
+        refreshInputPreview()
         // candidatesStart < 0 means the editor is no longer showing a composing region.
         if (candidatesStart < 0 && isComposing) {
             cancelToggleConfirmTimer()
@@ -1507,31 +1516,79 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
-     * Mirrors the editor text around the cursor into the preview field.
+     * Fills the independent input field with the editor text around the
+     * cursor.
      *
-     * Shows what precedes the cursor plus the live composition, tail
-     * visible (the field ellipsises at the start). Password fields show
-     * dots only — the whole point of the field is that it is readable,
-     * which is exactly what a password must not be. Cheap enough to call
-     * on every render; the read is one short IPC.
+     * This field is the input field as far as the user is concerned —
+     * the app's own is behind the keys — so it shows the whole picture:
+     * text before the cursor, the live composition underlined at its
+     * real place, any selection highlighted, text after the cursor, and
+     * the caret at the insertion point (inside the composition while
+     * converting). Long text is fetched generously and the field
+     * scrolls sideways to keep the caret in view; nothing is ellipsised
+     * away. Password fields show dots only — the whole point of the
+     * field is that it is readable, which is exactly what a password
+     * must not be.
      */
     private fun refreshInputPreview() {
         val view = inputPreviewView ?: return
         if (!settings.showInputPreview) return
         if (isPasswordField(currentInputEditorInfo?.inputType ?: 0)) {
             view.text = "••••••••"
+            view.cursorPosition = view.text.length
             return
         }
+        val ic = currentInputConnection
         val preedit = if (isComposing) lastState?.preedit.orEmpty() else ""
-        var before = currentInputConnection
-            ?.getTextBeforeCursor(INPUT_PREVIEW_CHARS, 0)?.toString().orEmpty()
+        var before = ic?.getTextBeforeCursor(INPUT_PREVIEW_CHARS, 0)?.toString().orEmpty()
         // The editor's composing span is part of the text before the
         // cursor; drop it there so it is not shown twice.
         if (preedit.isNotEmpty() && before.endsWith(preedit)) {
             before = before.dropLast(preedit.length)
         }
-        val shown = (before + preedit).replace("\n", " ")
-        view.text = shown.ifEmpty { INPUT_PREVIEW_PLACEHOLDER }
+        val selected = if (preedit.isEmpty()) {
+            ic?.getSelectedText(0)?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val after = ic?.getTextAfterCursor(INPUT_PREVIEW_AFTER_CHARS, 0)
+            ?.toString().orEmpty()
+        // Newlines would break the single-line field; show them as a
+        // visible mark so paragraph breaks still read as breaks.
+        fun shown(part: String) = part.replace("\n", "⏎")
+        val beforeShown = shown(before)
+        val preeditShown = shown(preedit)
+        val selectedShown = shown(selected)
+        val afterShown = shown(after)
+        val full = SpannableString(
+            beforeShown + preeditShown + selectedShown + afterShown
+        )
+        if (preeditShown.isNotEmpty()) {
+            val start = beforeShown.length
+            val end = start + preeditShown.length
+            full.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            full.setSpan(
+                ForegroundColorSpan(theme.keyPressedColor),
+                start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        if (selectedShown.isNotEmpty()) {
+            val start = beforeShown.length + preeditShown.length
+            full.setSpan(
+                BackgroundColorSpan(theme.keyPressedColor),
+                start, start + selectedShown.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        view.text = full
+        view.cursorPosition = when {
+            preeditShown.isNotEmpty() -> beforeShown.length +
+                (lastState?.preeditCursor ?: preeditShown.length)
+                    .coerceIn(0, preeditShown.length)
+            selectedShown.isNotEmpty() ->
+                beforeShown.length + selectedShown.length
+            else -> beforeShown.length
+        }
     }
 
     private fun render(state: MozcSession.State?) {
@@ -1666,9 +1723,8 @@ class ZinnaImeService : InputMethodService() {
     private class ToolbarItem(
         val id: String,
         val label: String,
-        val iconRes: Int = 0,
-        /** Single glyph shown on the icon-only toolbar when there is no drawable. */
-        val glyph: String = "",
+        /** Icon shown on the icon-only toolbar and beside the menu label. */
+        val iconRes: Int,
         val selected: Boolean = false,
         val run: () -> Unit,
     )
@@ -1678,25 +1734,25 @@ class ZinnaImeService : InputMethodService() {
             showClipboardPanel()
         },
         ToolbarItem("undo", UNDO_LABEL, R.drawable.ic_undo) { handleUndo() },
-        ToolbarItem("settings", "設定", glyph = "⚙") { openSettings() },
-        ToolbarItem("quick", "クイック設定", glyph = "⚡") { showQuickSettings() },
-        ToolbarItem("symbols", "記号", glyph = "記") {
+        ToolbarItem("settings", "設定", R.drawable.ic_settings) { openSettings() },
+        ToolbarItem("quick", "クイック設定", R.drawable.ic_quick) { showQuickSettings() },
+        ToolbarItem("symbols", "記号", R.drawable.ic_symbols) {
             val qwerty = layout?.id?.startsWith("qwerty") == true
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
         },
-        ToolbarItem("phrases", "定型文", glyph = "定") { showPhrasesPanel() },
-        ToolbarItem("emoji", "絵文字", glyph = "😀") { showEmojiPanel() },
-        ToolbarItem("kaomoji", "顔文字", glyph = "(^^)") { showKaomojiPanel() },
+        ToolbarItem("phrases", "定型文", R.drawable.ic_phrases) { showPhrasesPanel() },
+        ToolbarItem("emoji", "絵文字", R.drawable.ic_emoji) { showEmojiPanel() },
+        ToolbarItem("kaomoji", "顔文字", R.drawable.ic_kaomoji) { showKaomojiPanel() },
         ToolbarItem(
             "secret",
             if (secretMode) "シークレット ON" else "シークレット OFF",
-            glyph = if (secretMode) "🔒" else "🔓",
+            if (secretMode) R.drawable.ic_lock else R.drawable.ic_lock_open,
             selected = secretMode,
         ) { toggleSecretMode() },
         // No voice item: the round mic button already sits at the strip's
         // right end, so a toolbar copy only duplicated it. A saved toolbar
         // list still naming "voice" is skipped by the lookup in showIdleActions.
-        ToolbarItem("dictionary", "辞書", glyph = "辞") {
+        ToolbarItem("dictionary", "辞書", R.drawable.ic_dictionary) {
             runCatching {
                 startActivity(
                     Intent(this, UserDictionaryActivity::class.java)
@@ -1751,7 +1807,7 @@ class ZinnaImeService : InputMethodService() {
         // on the strip, where its ON label says the same thing.
         if (secretMode && "secret" !in settings.toolbarItems) {
             actions += CandidateStripView.Action(
-                "🔒", contentDescription = "学習停止中",
+                "", iconRes = R.drawable.ic_lock, contentDescription = "学習停止中",
             ) { toggleSecretMode() }
         }
         val byId = toolbarItems().associateBy { it.id }
@@ -1760,7 +1816,7 @@ class ZinnaImeService : InputMethodService() {
             // Icon-only on the strip; the label survives as the spoken name
             // and in the ☰ menu chips, where there is room to read it.
             actions += CandidateStripView.Action(
-                label = if (item.iconRes != 0) "" else item.glyph,
+                label = "",
                 iconRes = item.iconRes,
                 contentDescription = item.label,
             ) { item.run() }
@@ -1966,10 +2022,16 @@ class ZinnaImeService : InputMethodService() {
         textSizeSp: Float? = null,
         horizontalPaddingDp: Int = 18,
         verticalPaddingDp: Int = 14,
+        iconRes: Int = 0,
         onTap: () -> Unit,
     ): TextView =
-        TextView(this).apply {
+        IconChipTextView(this).apply {
             text = label
+            // Same self-drawn icon as the strip, so menu and toolbar
+            // read as one set; centred with the label as a group.
+            this.iconRes = iconRes
+            iconTint = theme.candidateTextColor
+            iconSizeDp = 26f
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp ?: theme.labelSizeSp)
             setTextColor(theme.candidateTextColor)
@@ -2007,7 +2069,7 @@ class ZinnaImeService : InputMethodService() {
             typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         headerExtra?.let { header.addView(it) }
-        header.addView(overlayChip("✕ 閉じる", false) { closeOverlay() })
+        header.addView(overlayChip("閉じる", false, iconRes = R.drawable.ic_close) { closeOverlay() })
         overlay.addView(header)
         overlay.addView(
             content,
@@ -2074,7 +2136,10 @@ class ZinnaImeService : InputMethodService() {
 
     private fun showToolbarMenu() {
         val chosen = settings.toolbarItems.toMutableList()
-        val pencil = overlayChip(if (menuEditMode) "✎ 編集中" else "✎ 編集", menuEditMode) {
+        val pencil = overlayChip(
+            if (menuEditMode) "編集中" else "編集", menuEditMode,
+            iconRes = R.drawable.ic_pencil,
+        ) {
             menuEditMode = !menuEditMode
             // Reflect edits on the strip behind the menu right away; waiting
             // for the keyboard to close made the edit look like it did nothing.
@@ -2088,7 +2153,10 @@ class ZinnaImeService : InputMethodService() {
             } else {
                 item.label
             }
-            overlayChip(label, (menuEditMode && onToolbar) || item.selected) {
+            overlayChip(
+                label, (menuEditMode && onToolbar) || item.selected,
+                iconRes = item.iconRes,
+            ) {
                 if (menuEditMode) {
                     if (onToolbar) chosen.remove(item.id) else chosen.add(item.id)
                     settings.toolbarItems = chosen
@@ -2212,8 +2280,9 @@ class ZinnaImeService : InputMethodService() {
         column.addView(label("シークレットモード"))
         column.addView(
             overlayChip(
-                if (secretMode) "🔒 ON（学習を一時停止中）" else "🔓 OFF",
+                if (secretMode) "ON（学習を一時停止中）" else "OFF",
                 selected = secretMode,
+                iconRes = if (secretMode) R.drawable.ic_lock else R.drawable.ic_lock_open,
             ) {
                 secretMode = !secretMode
                 applyLearningSetting()
@@ -2673,7 +2742,8 @@ class ZinnaImeService : InputMethodService() {
          */
         private const val PRECEDING_TEXT_CHARS = 64
         private const val INPUT_PREVIEW_PLACEHOLDER = "入力中の文字列がここに出ます"
-        private const val INPUT_PREVIEW_CHARS = 48
+        private const val INPUT_PREVIEW_CHARS = 500
+        private const val INPUT_PREVIEW_AFTER_CHARS = 200
 
         /** Preview field height as a fraction of one key height. */
         private const val INPUT_PREVIEW_HEIGHT_FRACTION = 0.55f

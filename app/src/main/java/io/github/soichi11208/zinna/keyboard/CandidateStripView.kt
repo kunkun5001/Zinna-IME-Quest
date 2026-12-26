@@ -35,6 +35,80 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
  * replaced on every keystroke, so view recycling buys nothing and costs an adapter's worth of
  * latency on the hottest path in the app.
  */
+/**
+ * A chip that draws its own icon.
+ *
+ * The icon used to ride in [android.view.View.foreground] with CENTER
+ * gravity, which centred it on paper — but on the Quest panel the
+ * foreground drawable simply never appeared: key faces and the round mic
+ * background showed with nothing inside them, while glyph labels next to
+ * them rendered fine. Compound drawables do render, but TextView parks a
+ * lone one beside the (empty) text instead of centring it. So the icon is
+ * drawn here, in [onDraw], where its position is ours: centred alone when
+ * there is no label, and centred as an icon-plus-label group otherwise
+ * (the text is shifted by half the icon slot to make room).
+ */
+@SuppressLint("ViewConstructor")
+class IconChipTextView(context: Context) : TextView(context) {
+
+    /** Drawable resource for the icon, or 0 for none. */
+    var iconRes: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            icon = if (value == 0) null else
+                ContextCompat.getDrawable(context, value)?.mutate()?.also {
+                    it.setTint(iconTint)
+                }
+            invalidate()
+        }
+
+    private var icon: android.graphics.drawable.Drawable? = null
+
+    /** Tint applied to the (white) icon artwork. */
+    var iconTint: Int = 0xFFFFFFFF.toInt()
+        set(value) {
+            field = value
+            icon?.setTint(value)
+            invalidate()
+        }
+
+    /** Icon edge length in dp. */
+    var iconSizeDp: Float = 28f
+
+    override fun onDraw(canvas: Canvas) {
+        val drawable = icon
+        if (drawable == null) {
+            super.onDraw(canvas)
+            return
+        }
+        val density = resources.displayMetrics.density
+        val size = (iconSizeDp * density).toInt()
+        val label = text?.toString().orEmpty()
+        if (label.isEmpty()) {
+            super.onDraw(canvas)
+            val left = (width - size) / 2
+            val top = (height - size) / 2
+            drawable.setBounds(left, top, left + size, top + size)
+            drawable.draw(canvas)
+            return
+        }
+        val gap = (8 * density).toInt()
+        val textWidth = paint.measureText(label)
+        val groupWidth = size + gap + textWidth
+        val iconLeft = ((width - groupWidth) / 2f).toInt()
+        val iconTop = (height - size) / 2
+        // TextView centres the label in the whole view; shift it right by
+        // half the icon slot so icon+label centre as one group.
+        canvas.save()
+        canvas.translate((size + gap) / 2f, 0f)
+        super.onDraw(canvas)
+        canvas.restore()
+        drawable.setBounds(iconLeft, iconTop, iconLeft + size, iconTop + size)
+        drawable.draw(canvas)
+    }
+}
+
 @SuppressLint("ViewConstructor")
 class CandidateStripView(context: Context) : FrameLayout(context) {
 
@@ -399,15 +473,14 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * Voice input, pinned to the strip's right end on every layout. The candidate area
      * scrolls underneath it, so the scroll views carry right padding of the same width.
      */
-    private val micButton = TextView(context).apply {
+    private val micButton = IconChipTextView(context).apply {
         gravity = Gravity.CENTER
         isSingleLine = true
         contentDescription = "音声入力"
-        // Foreground + CENTER gravity, not a compound drawable: TextView
-        // does not centre a lone compound drawable in the view, it parks
-        // it beside the (empty) text, visibly off-centre in the round face.
-        foreground = ContextCompat.getDrawable(context, R.drawable.ic_mic)?.mutate()
-        foregroundGravity = Gravity.CENTER
+        // Self-drawn icon (see IconChipTextView): the foreground drawable
+        // this used to use never appeared on the Quest panel.
+        iconRes = R.drawable.ic_mic
+        iconSizeDp = 30f
         setOnClickListener { clicked ->
             vibrate()
             micListener?.invoke()
@@ -611,7 +684,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             // A chip reused from the idle actions still has their icon attached.
             if (view.getTag(R.id.chip_icon) != 0) {
                 view.setTag(R.id.chip_icon, 0)
-                view.foreground = null
+                (view as? IconChipTextView)?.iconRes = 0
             }
             // ...and their key face and spacing. Candidates stay plain; only
             // the focused one is highlighted, below.
@@ -664,17 +737,13 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             if (view.text != action.label) view.text = action.label
             if (view.getTag(R.id.chip_icon) != action.iconRes) {
                 view.setTag(R.id.chip_icon, action.iconRes)
-                // Foreground + CENTER gravity, not a compound drawable:
-                // a lone compound drawable sits beside the empty text
-                // instead of in the middle of the key face, and zeroing
-                // compoundDrawablePadding only partly hid that. The
-                // foreground is centred in the whole chip, padding and
-                // min-width included. Glyph labels stay as centred text.
-                view.foreground = if (action.iconRes == 0) null else
-                    ContextCompat.getDrawable(context, action.iconRes)?.mutate()
-                view.foregroundGravity = Gravity.CENTER
-                view.foregroundTintList =
-                    ColorStateList.valueOf(theme.candidateTextColor)
+                // Self-drawn, centred in the key face (see
+                // IconChipTextView for why neither compound drawables
+                // nor the view foreground can do this on Quest).
+                (view as? IconChipTextView)?.apply {
+                    iconTint = theme.candidateTextColor
+                    iconRes = action.iconRes
+                }
             }
             view.compoundDrawablePadding = 0
             view.gravity = Gravity.CENTER
@@ -719,6 +788,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         chip.tag = action
         chip.contentDescription = action.contentDescription
         if (chip.text != action.label) chip.text = action.label
+        (chip as? IconChipTextView)?.apply {
+            iconTint = theme.candidateTextColor
+            iconRes = action.iconRes
+        }
+        chip.setTag(R.id.chip_icon, action.iconRes)
         val parent = container
         if (chip.parent !== parent) {
             (chip.parent as? ViewGroup)?.removeView(chip)
@@ -741,7 +815,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         if (on) view.setBackgroundColor(theme.keyPressedColor) else view.background = null
     }
 
-    private fun newChip(): TextView = TextView(context).apply {
+    private fun newChip(): TextView = IconChipTextView(context).apply {
         gravity = Gravity.CENTER
         isSingleLine = true
         applyTheme(this)
@@ -770,7 +844,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         view.compoundDrawablePadding = padding / 2
         // The icons ship white so they can take the text colour, whatever the theme sets it to.
         view.compoundDrawableTintList = ColorStateList.valueOf(theme.candidateTextColor)
-        view.foregroundTintList = ColorStateList.valueOf(theme.candidateTextColor)
+        (view as? IconChipTextView)?.iconTint = theme.candidateTextColor
     }
 
     fun clear() = setCandidates(emptyList(), -1)

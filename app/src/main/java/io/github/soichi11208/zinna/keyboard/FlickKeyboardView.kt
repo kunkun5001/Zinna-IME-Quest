@@ -59,7 +59,7 @@ class FlickKeyboardView @JvmOverloads constructor(
      *
      * The view spans the whole IME window so rows can be placed
      * independently ([rowAlignments]); the row content itself keeps the
-     * panel's width scale, so key sizes do not change when a row moves.
+     * panel's placement width, so key sizes do not change when a row moves.
      */
     var rowContentFraction: Float = 1f
         set(value) {

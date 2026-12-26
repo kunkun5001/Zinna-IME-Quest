@@ -103,6 +103,63 @@ enum class KeyboardAlignment {
 }
 
 /**
+ * Where the keyboard panel sits, replacing the old width-scale slider and
+ * three-way alignment: parked left or right at a fixed width (leaving the
+ * spare column beside it), or spread across the whole window. The width is
+ * not user-tunable any more — at the fixed aligned width the spare column
+ * is wide enough for the cursor pad / candidate panel, and a slider only
+ * let it shrink into a sliver or grow until the column vanished.
+ */
+enum class KeyboardPlacement {
+    LEFT,
+    RIGHT,
+    FULL;
+
+    /** Fraction of the IME window the panel occupies in this placement. */
+    val widthFraction: Float
+        get() = if (this == FULL) 1f else ALIGNED_WIDTH_FRACTION
+
+    /** Panel alignment this placement lays out as. */
+    val alignment: KeyboardAlignment
+        get() = when (this) {
+            LEFT -> KeyboardAlignment.LEFT
+            RIGHT -> KeyboardAlignment.RIGHT
+            FULL -> KeyboardAlignment.CENTER
+        }
+
+    /** Next placement in the quick-settings cycle: left → right → full. */
+    fun next(): KeyboardPlacement = when (this) {
+        LEFT -> RIGHT
+        RIGHT -> FULL
+        FULL -> LEFT
+    }
+
+    companion object {
+        /** Fixed panel width when parked to a side; the rest is spare column. */
+        const val ALIGNED_WIDTH_FRACTION = 0.75f
+
+        fun of(name: String?): KeyboardPlacement? =
+            entries.firstOrNull { it.name == name }
+
+        /**
+         * Placement for an install that only has the old alignment + width
+         * scale: a side alignment keeps its side, a centred full-width
+         * panel stays full, and a centred narrower panel parks left at the
+         * same fixed width it roughly had.
+         */
+        fun migrate(
+            legacyAlignment: KeyboardAlignment,
+            legacyWidthFraction: Float,
+        ): KeyboardPlacement = when (legacyAlignment) {
+            KeyboardAlignment.LEFT -> LEFT
+            KeyboardAlignment.RIGHT -> RIGHT
+            KeyboardAlignment.CENTER ->
+                if (legacyWidthFraction >= 0.99f) FULL else LEFT
+        }
+    }
+}
+
+/**
  * The panel's left edge inside a container of [containerWidth], for a panel
  * [childWidth] wide. Pure arithmetic so the three alignments are testable
  * without laying out a view.
@@ -171,7 +228,7 @@ class CenteredWidthLayout(
  * panel (candidate strip and background) sits.
  *
  * [FOLLOW] keeps the row under the panel, which is the long-standing look.
- * LEFT/CENTER/RIGHT move just that row: with the width scale below 100% a
+ * LEFT/CENTER/RIGHT move just that row: parked to a side, a
  * row is narrower than the window, so it has somewhere to go, and rows can
  * stagger instead of marching in one block. At 100% width every choice
  * lands in the same place, harmlessly.
@@ -196,7 +253,7 @@ enum class RowAlignment {
     }
 }
 
-/** What fills the spare column beside the width-scaled panel. */
+/** What fills the spare column beside a side-parked panel. */
 enum class SpareSpaceMode {
     /** Nothing; the margins stay transparent, as before. */
     NONE,
@@ -294,7 +351,7 @@ class KeyboardWindowLayout(
 
     /**
      * Minimised (folded) bar: the strip and its background ignore the
-     * width scale and side alignment and sit centred at a stable width,
+     * placement width and side and sit centred at a stable width,
      * so folding does not drag the bar to wherever the keys were parked.
      */
     var minimized: Boolean = false
@@ -376,10 +433,9 @@ class KeyboardWindowLayout(
             )
         }
         // Strip placement: normally the panel's width and side; minimised,
-        // a stable centred bar that the width scale cannot drag around.
+        // a stable centred bar that the placement cannot drag around.
         if (minimized) {
-            stripWidth = (availableWidth *
-                max(widthFraction.coerceIn(0f, 1f), MINIMIZED_WIDTH_FRACTION)).toInt()
+            stripWidth = (availableWidth * MINIMIZED_WIDTH_FRACTION).toInt()
                 .coerceAtLeast(1)
             stripLeft = alignedChildLeft(
                 availableWidth, stripWidth, KeyboardAlignment.CENTER,

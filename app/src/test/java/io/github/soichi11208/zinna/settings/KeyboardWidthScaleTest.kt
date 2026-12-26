@@ -1,33 +1,25 @@
 package io.github.soichi11208.zinna.settings
 
+import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * The width/height sliders are gone; these pin the fixed values that
+ * replaced them so a stray edit cannot silently shrink the keyboard.
+ */
 class KeyboardWidthScaleTest {
 
     @Test
-    fun `default width is three quarters of the window`() {
-        assertEquals(0.75f, ImeSettings.DEFAULT_KEYBOARD_WIDTH_SCALE, 0f)
+    fun `aligned placement width is three quarters of the window`() {
+        assertEquals(0.75f, KeyboardPlacement.ALIGNED_WIDTH_FRACTION, 0f)
+        assertEquals(0.75f, KeyboardPlacement.LEFT.widthFraction, 0f)
+        assertEquals(0.75f, KeyboardPlacement.RIGHT.widthFraction, 0f)
+        assertEquals(1f, KeyboardPlacement.FULL.widthFraction, 0f)
     }
 
     @Test
-    fun `values inside the range pass through`() {
-        assertEquals(0.5f, ImeSettings.coerceKeyboardWidthScale(0.5f), 0f)
-        assertEquals(0.75f, ImeSettings.coerceKeyboardWidthScale(0.75f), 0f)
-        assertEquals(1.0f, ImeSettings.coerceKeyboardWidthScale(1.0f), 0f)
-    }
-
-    @Test
-    fun `values outside the range are clamped`() {
-        assertEquals(
-            ImeSettings.MIN_KEYBOARD_WIDTH_SCALE,
-            ImeSettings.coerceKeyboardWidthScale(0.1f),
-            0f,
-        )
-        assertEquals(
-            ImeSettings.MAX_KEYBOARD_WIDTH_SCALE,
-            ImeSettings.coerceKeyboardWidthScale(2.0f),
-            0f,
-        )
+    fun `key height is fixed at the old slider maximum`() {
+        assertEquals(1.65f, ImeSettings.FIXED_KEY_HEIGHT_SCALE, 0f)
     }
 }

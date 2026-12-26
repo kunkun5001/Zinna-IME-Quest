@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
+import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import io.github.soichi11208.zinna.keyboard.RowAlignment
@@ -67,63 +68,37 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * Multiplier on the theme's key height.
-     *
-     * A scale rather than an absolute height so it composes with whatever theme is active instead
-     * of overriding a value the theme author chose. The range stops well short of filling the
-     * screen: past that the candidate strip and the editor stop sharing the display usefully.
-     *
-     * Defaults slightly above the theme's own height. The theme value read well in the layout
-     * editor and short in the hand, and 106% is where it stopped feeling cramped without eating
-     * screen. Anyone who has already moved the slider keeps what they chose — this is only the
-     * value for a setting nobody has touched.
+     * Where the keyboard panel sits: parked left/right at a fixed width, or
+     * full width. Replaces the old width-scale slider + alignment pair;
+     * installs that only have those migrate via [KeyboardPlacement.migrate],
+     * and writing also updates the legacy keys so downgrading keeps the
+     * closest equivalent. Key height is likewise fixed
+     * ([FIXED_KEY_HEIGHT_SCALE]) rather than a slider — on Quest the tall
+     * end is what stays readable through the ray, and the slider only
+     * traded that away.
      */
-    var keyHeightScale: Float
-        get() = prefs.getFloat(KEY_HEIGHT_SCALE, DEFAULT_KEY_HEIGHT_SCALE)
-        set(value) = prefs.edit()
-            .putFloat(KEY_HEIGHT_SCALE, value.coerceIn(MIN_KEY_HEIGHT_SCALE, MAX_KEY_HEIGHT_SCALE))
-            .apply()
-
-    /**
-     * Fraction of the IME window's width the keyboard panel occupies, placed
-     * according to [keyboardAlignment] (centred by default).
-     *
-     * A phone keyboard wants the full width; a Quest panel does not. The IME window there is
-     * far wider than a 12-key layout needs, so at full width the keys stretch into long bars
-     * and the ray has to travel across all of it. Three quarters is the default compromise —
-     * keys stay large, the panel stops dominating the view — and the margins either side are
-     * transparent, so the world shows through where the keyboard is not.
-     */
-    var keyboardWidthScale: Float
-        get() = coerceKeyboardWidthScale(
-            prefs.getFloat(KEY_WIDTH_SCALE, DEFAULT_KEYBOARD_WIDTH_SCALE)
-        )
+    var keyboardPlacement: KeyboardPlacement
+        get() = KeyboardPlacement.of(prefs.getString(KEY_KEYBOARD_PLACEMENT, null))
+            ?: KeyboardPlacement.migrate(
+                KeyboardAlignment.of(prefs.getString(KEY_KEYBOARD_ALIGNMENT, null)),
+                prefs.getFloat(
+                    KEY_WIDTH_SCALE,
+                    KeyboardPlacement.ALIGNED_WIDTH_FRACTION,
+                ),
+            )
         set(value) {
             prefs.edit()
-                .putFloat(KEY_WIDTH_SCALE, coerceKeyboardWidthScale(value))
+                .putString(KEY_KEYBOARD_PLACEMENT, value.name)
+                .putString(KEY_KEYBOARD_ALIGNMENT, value.alignment.name)
+                .putFloat(KEY_WIDTH_SCALE, value.widthFraction)
                 .apply()
-            bumpRevision()
-        }
-
-    /**
-     * Which side of the IME window the [keyboardWidthScale] panel hugs.
-     *
-     * Centre is the long-standing behaviour and the default. Left/right exist for
-     * one-handed reach on a wide Quest panel: at 75% width the spare quarter all
-     * lands on the opposite side instead of splitting into two unusable margins.
-     * Stored by name like the other enums, unreadable values fall back to centre.
-     */
-    var keyboardAlignment: KeyboardAlignment
-        get() = KeyboardAlignment.of(prefs.getString(KEY_KEYBOARD_ALIGNMENT, null))
-        set(value) {
-            prefs.edit().putString(KEY_KEYBOARD_ALIGNMENT, value.name).apply()
             bumpRevision()
         }
 
     /**
      * Per-row placement inside the window, by row index from the top.
      *
-     * Separate from [keyboardAlignment], which places the panel (candidate
+     * Separate from [keyboardPlacement], which places the panel (candidate
      * strip and background): a row set to LEFT/CENTER/RIGHT moves on its own
      * while the strip stays put, and FOLLOW keeps the row under the panel.
      * Rows are counted as displayed, so the qwerty number row, when on, is
@@ -138,12 +113,11 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * What fills the spare column beside the width-scaled panel.
+     * What fills the spare column beside a side-parked panel.
      *
-     * Only shown when the larger margin is wide enough to hold it (see
-     * sparePlacement in the keyboard package): at 100% width, or centred
-     * with slivers either side, the choice simply does not appear rather
-     * than squeezing the keys.
+     * Only shown beside a side-parked panel (see sparePlacement in the
+     * keyboard package): in the full-width placement there is no margin,
+     * so the choice simply does not appear rather than squeezing the keys.
      */
     var spareSpaceMode: SpareSpaceMode
         get() = SpareSpaceMode.of(prefs.getString(KEY_SPARE_SPACE_MODE, null))
@@ -511,8 +485,7 @@ class ImeSettings(context: Context) {
     val revision: Int
         get() = prefs.getInt(KEY_REVISION, 0) +
             (if (pureBlack) 1 shl 16 else 0) +
-            (backgroundOpacity * 100).toInt() * (1 shl 8) +
-            (keyHeightScale * 100).toInt() * (1 shl 20)
+            (backgroundOpacity * 100).toInt() * (1 shl 8)
 
     /**
      * Registers [listener] for any change to these settings.
@@ -544,7 +517,6 @@ class ImeSettings(context: Context) {
         private const val KEY_REVISION = "revision"
         const val BACKGROUND_DIR = "backgrounds"
         private const val BACKGROUND_FILE = "keyboard_background"
-        private const val KEY_HEIGHT_SCALE = "key_height_scale"
         private const val KEY_WIDTH_SCALE = "keyboard_width_scale"
         private const val KEY_KEYBOARD_STYLE = "keyboard_style"
         private const val KEY_FLICK_GUIDE = "flick_guide_style"
@@ -570,6 +542,7 @@ class ImeSettings(context: Context) {
         private const val KEY_QWERTY_LONG_PRESS_HINTS = "qwerty_long_press_hints"
         private const val KEY_TEXT_SHORTCUTS = "text_shortcuts"
         private const val KEY_KEYBOARD_ALIGNMENT = "keyboard_alignment"
+        private const val KEY_KEYBOARD_PLACEMENT = "keyboard_placement"
         private const val KEY_ROW_ALIGNMENTS = "row_alignments"
         private const val KEY_SPARE_SPACE_MODE = "spare_space_mode"
 
@@ -628,17 +601,13 @@ class ImeSettings(context: Context) {
         /** Clamps a stored or slider-supplied key opacity into the supported range. */
         fun coerceKeyOpacity(value: Float): Float =
             value.coerceIn(MIN_KEY_OPACITY, MAX_KEY_OPACITY)
-        const val DEFAULT_KEY_HEIGHT_SCALE = 1.06f
-        const val MIN_KEY_HEIGHT_SCALE = 0.7f
-        const val MAX_KEY_HEIGHT_SCALE = 1.65f
-
-        const val DEFAULT_KEYBOARD_WIDTH_SCALE = 0.75f
-        const val MIN_KEYBOARD_WIDTH_SCALE = 0.5f
-        const val MAX_KEYBOARD_WIDTH_SCALE = 1.0f
-
-        /** Clamps a stored or slider-supplied width scale into the supported range. */
-        fun coerceKeyboardWidthScale(value: Float): Float =
-            value.coerceIn(MIN_KEYBOARD_WIDTH_SCALE, MAX_KEYBOARD_WIDTH_SCALE)
+        /**
+         * Fixed multiplier on the theme's key height. This was the old
+         * height slider's maximum: past it Quest clips the IME window, and
+         * below it the keys stop reading well at ray distance, so the
+         * slider is gone and the value stays at that ceiling.
+         */
+        const val FIXED_KEY_HEIGHT_SCALE = 1.65f
 
         const val DEFAULT_FLICK_THRESHOLD_DP = 24f
         const val MIN_FLICK_THRESHOLD_DP = 10f

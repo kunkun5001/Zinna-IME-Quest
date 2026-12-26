@@ -43,6 +43,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
@@ -60,7 +61,9 @@ import io.github.soichi11208.zinna.keyboard.KeyAction
 import io.github.soichi11208.zinna.keyboard.KeyOutput
 import io.github.soichi11208.zinna.keyboard.KeyRow
 import io.github.soichi11208.zinna.keyboard.KeySpec
+import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
+import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.keyboard.resolvePlaneLayout
@@ -491,8 +494,8 @@ class ZinnaImeService : InputMethodService() {
             voiceMinimized
         keyboardView?.visibility = if (hidden) View.GONE else View.VISIBLE
         // The folded bar keeps a stable centred place of its own; the
-        // container needs the fold state to stop applying the width
-        // scale and side alignment to it.
+        // container needs the fold state to stop applying the placement
+        // width and side to it.
         windowLayoutView?.minimized = voiceMinimized
         refreshSideVisibility()
     }
@@ -703,7 +706,7 @@ class ZinnaImeService : InputMethodService() {
         theme = resolveTheme()
 
         // The panel background: candidate strip and keys sit on it at the
-        // width scale, aligned as the user chose. It is a backdrop only now —
+        // placement's fixed width, parked as the user chose. It is a backdrop only now —
         // the strip, keys, side panel and overlay are siblings placed by
         // KeyboardWindowLayout, because key rows move within the whole
         // window and the spare column lives outside the panel.
@@ -747,9 +750,9 @@ class ZinnaImeService : InputMethodService() {
             hapticStrength = settings.hapticStrength
             // Rows keep the panel's width but place themselves in the window:
             // FOLLOW rows sit under the strip, the rest stagger on their own.
-            rowContentFraction = settings.keyboardWidthScale
+            rowContentFraction = settings.keyboardPlacement.widthFraction
             rowAlignments = settings.rowAlignments
-            defaultRowAlignment = settings.keyboardAlignment
+            defaultRowAlignment = settings.keyboardPlacement.alignment
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
         }
 
@@ -777,8 +780,8 @@ class ZinnaImeService : InputMethodService() {
         refreshSideCandidates()
         val window = KeyboardWindowLayout(
             this,
-            settings.keyboardWidthScale,
-            settings.keyboardAlignment,
+            settings.keyboardPlacement.widthFraction,
+            settings.keyboardPlacement.alignment,
             panel,
             candidates,
             keyboard,
@@ -831,7 +834,7 @@ class ZinnaImeService : InputMethodService() {
     private fun resolveTheme(): KeyboardTheme {
         val base = repository.loadTheme(MaterialYouTheme.ID)
             ?: KeyboardTheme.Nebia
-        val sized = base.copy(keyHeightDp = base.keyHeightDp * settings.keyHeightScale)
+        val sized = base.copy(keyHeightDp = base.keyHeightDp * ImeSettings.FIXED_KEY_HEIGHT_SCALE)
         val coloured = if (settings.pureBlack) sized.asPureBlack() else sized
         return coloured.withKeyOpacity(settings.keyOpacity)
     }
@@ -1588,6 +1591,7 @@ class ZinnaImeService : InputMethodService() {
         },
         ToolbarItem("undo", UNDO_LABEL, R.drawable.ic_undo) { handleUndo() },
         ToolbarItem("settings", "設定", glyph = "⚙") { openSettings() },
+        ToolbarItem("quick", "クイック設定", glyph = "⚡") { showQuickSettings() },
         ToolbarItem("symbols", "記号", glyph = "記") {
             val qwerty = layout?.id?.startsWith("qwerty") == true
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
@@ -2008,6 +2012,141 @@ class ZinnaImeService : InputMethodService() {
             }
         }
         showOverlay("メニュー", pencil, chipGrid(chips))
+    }
+
+    /**
+     * Quick settings, opened from the ☰ menu: the handful of choices worth
+     * flipping without leaving the keyboard. Every change writes the same
+     * [ImeSettings] the settings screen uses, rebuilds the input view so it
+     * takes effect on the spot, and reopens this panel on the new view —
+     * the settings-change listener alone would only refresh the strip
+     * while an overlay is open, leaving the panel showing stale values.
+     * Voice provider is deliberately not here; it is a set-once choice.
+     */
+    private fun showQuickSettings() {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(16))
+        }
+        fun label(text: String) = TextView(this).apply {
+            this.text = text
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+            setTextColor(theme.candidateTextColor)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        fun chipRow(chips: List<TextView>) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            chips.forEachIndexed { index, chip ->
+                addView(
+                    chip,
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply {
+                            if (index > 0) leftMargin = dp(8)
+                        },
+                )
+            }
+        }
+
+        // Placement is one cycling button, not three choices: left → right
+        // → full → left, so flipping sides is a single repeated tap.
+        column.addView(label("配置"))
+        val placement = settings.keyboardPlacement
+        column.addView(
+            overlayChip(
+                "配置: " + when (placement) {
+                    KeyboardPlacement.LEFT -> "◀ 左寄せ"
+                    KeyboardPlacement.RIGHT -> "右寄せ ▶"
+                    KeyboardPlacement.FULL -> "↔ いっぱい"
+                } + "（タップで切替）",
+                selected = false,
+            ) {
+                settings.keyboardPlacement = placement.next()
+                rebuildKeepingQuickSettings()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        column.addView(label("余りスペース"))
+        column.addView(chipRow(listOf(
+            SpareSpaceMode.NONE to "なし",
+            SpareSpaceMode.CURSOR_PAD to "カーソルパッド",
+            SpareSpaceMode.CANDIDATES to "候補の展開表示",
+        ).map { (mode, text) ->
+            overlayChip(text, selected = settings.spareSpaceMode == mode) {
+                settings.spareSpaceMode = mode
+                rebuildKeepingQuickSettings()
+            }
+        }))
+
+        column.addView(label("入力方式"))
+        column.addView(chipRow(listOf(
+            InputMode.TOGGLE to "トグル",
+            InputMode.FLICK to "フリック",
+            InputMode.BOTH to "両方",
+        ).map { (mode, text) ->
+            overlayChip(text, selected = settings.inputMode == mode) {
+                settings.inputMode = mode
+                rebuildKeepingQuickSettings()
+            }
+        }))
+
+        val opacityLabel = label(
+            "キー不透明度  ${(settings.keyOpacity * 100).toInt()}%"
+        )
+        column.addView(opacityLabel)
+        column.addView(SeekBar(this).apply {
+            // 30%–100%, matching ImeSettings' clamp; applied on release so
+            // dragging does not rebuild the keyboard under the ray.
+            max = 70
+            progress = ((settings.keyOpacity - ImeSettings.MIN_KEY_OPACITY) * 100)
+                .toInt().coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    opacityLabel.text =
+                        "キー不透明度  ${value + (ImeSettings.MIN_KEY_OPACITY * 100).toInt()}%"
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(bar: SeekBar?) {
+                    settings.keyOpacity =
+                        ImeSettings.MIN_KEY_OPACITY + (bar?.progress ?: 0) / 100f
+                    rebuildKeepingQuickSettings()
+                }
+            })
+        })
+
+        column.addView(label("シークレットモード"))
+        column.addView(
+            overlayChip(
+                if (secretMode) "🔒 ON（学習を一時停止中）" else "🔓 OFF",
+                selected = secretMode,
+            ) {
+                secretMode = !secretMode
+                applyLearningSetting()
+                // Refresh the strip's 🔒 notice behind the panel, then
+                // redraw the panel with the new state.
+                if (!isComposing) showIdleActions()
+                showQuickSettings()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        showOverlay("クイック設定", null, ScrollView(this).apply { addView(column) })
+    }
+
+    /** Rebuilds the input view for a quick-settings change, panel back up. */
+    private fun rebuildKeepingQuickSettings() {
+        setInputView(onCreateInputView())
+        if (!isComposing) showIdleActions()
+        showQuickSettings()
     }
 
     private fun showPhrasesPanel() {

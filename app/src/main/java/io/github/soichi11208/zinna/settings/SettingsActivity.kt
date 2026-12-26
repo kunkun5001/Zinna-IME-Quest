@@ -48,7 +48,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
-import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
+import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import io.github.soichi11208.zinna.keyboard.RowAlignment
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
@@ -700,9 +700,7 @@ private fun KeyboardCard() {
     var toggleConfirmDelayMs by remember {
         mutableStateOf(settings.toggleConfirmDelayMs.toFloat())
     }
-    var heightScale by remember { mutableStateOf(settings.keyHeightScale) }
-    var widthScale by remember { mutableStateOf(settings.keyboardWidthScale) }
-    var alignment by remember { mutableStateOf(settings.keyboardAlignment) }
+    var placement by remember { mutableStateOf(settings.keyboardPlacement) }
     var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
     var rowAlignments by remember { mutableStateOf(settings.rowAlignments) }
 
@@ -832,56 +830,26 @@ private fun KeyboardCard() {
 
             HorizontalDivider()
 
+            Text("配置", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "キーボードの高さ  ${(heightScale * 100).toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Slider(
-                value = heightScale,
-                onValueChange = { heightScale = it },
-                onValueChangeFinished = { settings.keyHeightScale = heightScale },
-                valueRange = ImeSettings.MIN_KEY_HEIGHT_SCALE..ImeSettings.MAX_KEY_HEIGHT_SCALE,
-            )
-
-            Text(
-                "キーボード幅  ${(widthScale * 100).toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "キーボード全体の横幅。Questでは画面いっぱいに広げると大きすぎるので、" +
-                    "この割合で表示し、下の寄せ方向に置きます",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = widthScale,
-                onValueChange = { widthScale = it },
-                onValueChangeFinished = { settings.keyboardWidthScale = widthScale },
-                valueRange = ImeSettings.MIN_KEYBOARD_WIDTH_SCALE..
-                    ImeSettings.MAX_KEYBOARD_WIDTH_SCALE,
-                steps = 9,
-            )
-
-            Text("キーボードの寄せ", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "幅を狭めたときの置き場所。片手で届く側に寄せると、反対側の余白が" +
-                    "まとまって視界を邪魔しません",
+                "キーボードを左・右に寄せると、空いた側にカーソルパッドや候補を" +
+                    "表示できます。「いっぱい」は画面幅いっぱいに広がります",
                 style = MaterialTheme.typography.bodySmall,
             )
             ChoiceButtons(
                 options = listOf(
-                    KeyboardAlignment.LEFT to "左寄せ",
-                    KeyboardAlignment.CENTER to "中央",
-                    KeyboardAlignment.RIGHT to "右寄せ",
+                    KeyboardPlacement.LEFT to "左寄せ",
+                    KeyboardPlacement.RIGHT to "右寄せ",
+                    KeyboardPlacement.FULL to "いっぱい",
                 ),
-                selected = alignment,
-                onSelect = { alignment = it; settings.keyboardAlignment = it },
+                selected = placement,
+                onSelect = { placement = it; settings.keyboardPlacement = it },
             )
 
             Text("余りスペース", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "幅を狭めたときに横へ余る列の使い道。余りが狭いとき（幅100%や、" +
-                    "中央寄せで両側とも細いとき）は表示されません。片側に寄せるか" +
-                    "幅を狭めると出ます",
+                "左・右に寄せたときに横へ余る列の使い道。「いっぱい」では" +
+                    "表示されません",
                 style = MaterialTheme.typography.bodySmall,
             )
             ChoiceButtons(
@@ -896,7 +864,7 @@ private fun KeyboardCard() {
 
             Text("行ごとの寄せ", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "キー行だけを個別に寄せます。候補バーと背景は上の「キーボードの寄せ」" +
+                "キー行だけを個別に寄せます。候補バーと背景は上の「配置」" +
                     "のままです。「全体」はパネルに合わせます。行は表示順で数えるので、" +
                     "数字行がONのときは数字行が1行目です",
                 style = MaterialTheme.typography.bodySmall,

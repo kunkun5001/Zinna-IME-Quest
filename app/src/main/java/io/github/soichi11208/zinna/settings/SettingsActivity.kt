@@ -672,6 +672,7 @@ private fun QwertyCard() {
     val settings = remember { ImeSettings(context) }
     var repeatInterval by remember { mutableStateOf(settings.repeatIntervalMs.toFloat()) }
     var autoCapitalize by remember { mutableStateOf(settings.autoCapitalize) }
+    var numberRow by remember { mutableStateOf(settings.qwertyNumberRow) }
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
@@ -699,6 +700,13 @@ private fun QwertyCard() {
                 valueRange = ImeSettings.MIN_REPEAT_INTERVAL_MS.toFloat()..
                     ImeSettings.MAX_REPEAT_INTERVAL_MS.toFloat(),
                 steps = 16,
+            )
+
+            SwitchRow(
+                title = "数字行",
+                body = "QWERTY面の最上段に1〜0の行を追加します。かな・英数どちらのQWERTYにも効きます",
+                checked = numberRow,
+                onCheckedChange = { numberRow = it; settings.qwertyNumberRow = it },
             )
 
             SwitchRow(
@@ -765,6 +773,8 @@ private fun VoiceCard() {
     val request = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted = it }
+    val settings = remember { ImeSettings(context) }
+    var stripQuestion by remember { mutableStateOf(settings.stripVoiceQuestionMark) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -773,6 +783,13 @@ private fun VoiceCard() {
                 "候補バーの右端のマイクボタンで、端末の音声認識を使って入力できます。" +
                     "認識は端末の音声認識サービスが行います",
                 style = MaterialTheme.typography.bodySmall,
+            )
+            SwitchRow(
+                title = "音声結果の末尾の？を落とす",
+                body = "Questの音声認識は語尾に？を誤って付けることが多いため、末尾の？を落とします。" +
+                    "本当に疑問形のときも？が付かなくなります",
+                checked = stripQuestion,
+                onCheckedChange = { stripQuestion = it; settings.stripVoiceQuestionMark = it },
             )
             if (granted) {
                 Text("マイクは許可されています", style = MaterialTheme.typography.bodyMedium)

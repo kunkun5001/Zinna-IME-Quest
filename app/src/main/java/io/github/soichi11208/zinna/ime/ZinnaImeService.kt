@@ -36,6 +36,7 @@ import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
 import io.github.soichi11208.zinna.keyboard.InputStyle
 import io.github.soichi11208.zinna.keyboard.KeyAction
 import io.github.soichi11208.zinna.keyboard.KeyOutput
+import io.github.soichi11208.zinna.keyboard.KeyRow
 import io.github.soichi11208.zinna.keyboard.KeySpec
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
@@ -258,10 +259,15 @@ class ZinnaImeService : InputMethodService() {
                 endVoiceInput(message = "聞き取れませんでした")
                 return
             }
-            // Settle whatever was being typed first, then commit the recognised text as-is,
-            // punctuation included.
+            // Settle whatever was being typed first, then commit the recognised text.
+            // Quest's recognizer loves ending statements with ？; optionally drop it.
+            val committed = if (settings.stripVoiceQuestionMark) {
+                stripTrailingQuestionMark(text)
+            } else {
+                text
+            }
             if (isComposing) render(session.submit())
-            currentInputConnection?.commitText(text, 1)
+            if (committed.isNotEmpty()) currentInputConnection?.commitText(committed, 1)
             lastTableKey = null
             clientContextValid = false
             endVoiceInput()
@@ -335,8 +341,9 @@ class ZinnaImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val loaded = repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
-            ?: repository.loadLayout(LayoutRepository.DEFAULT_LAYOUT_ID)
+        val loaded = (repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
+            ?: repository.loadLayout(LayoutRepository.DEFAULT_LAYOUT_ID))
+            ?.let { withNumberRow(it) }
         if (loaded == null) Log.e(TAG, "default layout missing from assets")
         layout = loaded
         theme = resolveTheme()
@@ -854,7 +861,7 @@ class ZinnaImeService : InputMethodService() {
         val resolved = resolvePlaneLayout(
             layoutId, settings.kanaPlaneLayout, settings.asciiPlaneLayout
         )
-        val next = repository.loadLayout(resolved)
+        val next = repository.loadLayout(resolved)?.let { withNumberRow(it) }
         if (next == null) {
             Log.w(TAG, "layout $resolved not found; staying on ${layout?.id}")
             return
@@ -877,6 +884,30 @@ class ZinnaImeService : InputMethodService() {
      * treatment, and so the plain number pad — where no key offers a flick worth previewing — is
      * left out.
      */
+    /**
+     * Prepends a 1-0 row to the qwerty planes when the setting is on.
+     *
+     * Done here rather than in the layout JSON so the toggle needs no second pair of layout
+     * files, and a user-supplied qwerty layout gets the row too. Digits go through Input so
+     * mozc can still offer conversions for them on the kana plane.
+     */
+    private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {
+        if (!settings.qwertyNumberRow) return layout
+        if (layout.id != "qwerty_kana" && layout.id != "qwerty_ascii") return layout
+        if (layout.rows.firstOrNull()?.keys?.firstOrNull()?.center?.label == "1") return layout
+        val digits = KeyRow(
+            keys = "1234567890".map { digit ->
+                KeySpec(
+                    center = KeyOutput(
+                        label = digit.toString(),
+                        action = KeyAction.Input(digit.toString()),
+                    ),
+                )
+            },
+        )
+        return layout.copy(rows = listOf(digits) + layout.rows)
+    }
+
     private fun guideStyleFor(layout: KeyboardLayout?): FlickGuideStyle =
         if (settings.showAllDirectionsOnSymbolPlane &&
             layout?.inputStyle?.let { effectiveInputStyle(it) } == InputStyle.TOGGLE_FLICK_NUMBER

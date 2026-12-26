@@ -157,6 +157,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     private val keyPressedPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val modifierPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val enterLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val guideBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val guideLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
@@ -178,6 +179,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         keyPressedPaint.color = theme.keyPressedColor
         modifierPaint.color = theme.modifierKeyColor
         labelPaint.color = theme.labelColor
+        enterLabelPaint.color = theme.labelColor
         guideBackgroundPaint.color = theme.flickGuideColor
         guideLabelPaint.color = theme.flickGuideLabelColor
         // The parent paints the panel — a colour, or the user's background image. Painting it here
@@ -194,6 +196,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         labelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
+        enterLabelPaint.textSize = theme.labelSizeSp * 1.7f * resources.displayMetrics.scaledDensity
         guideLabelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
         refreshPlacement()
     }
@@ -241,15 +244,21 @@ class FlickKeyboardView @JvmOverloads constructor(
         for (placed in placedKeys) {
             // With flat keys only the pressed one gets a shape: the resting keys are their labels
             // and nothing else, so the panel (or the user's background image) shows through.
+            val isEnter = placed.spec.center.action is KeyAction.Enter
             val paint = when {
-                isPressed(placed) -> keyPressedPaint
+                isPressed(placed) -> if (isEnter) modifierPaint else keyPressedPaint
+                // Enter carries the accent colour at rest, Gboard-style: it is the one key
+                // whose miss costs a sent message, so it should be findable at a glance.
+                isEnter -> keyPressedPaint
                 theme.flatKeys -> null
                 placed.spec.style == KeyStyle.CHARACTER -> keyPaint
                 else -> modifierPaint
             }
             if (paint != null) canvas.drawRoundRect(placed.bounds, radius, radius, paint)
-            val baseline = placed.bounds.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
-            canvas.drawText(faceLabel(placed.spec), placed.bounds.centerX(), baseline, labelPaint)
+            // The ↵ mark reads small at label size; draw it larger than the other faces.
+            val facePaint = if (isEnter) enterLabelPaint else labelPaint
+            val baseline = placed.bounds.centerY() - (facePaint.descent() + facePaint.ascent()) / 2f
+            canvas.drawText(faceLabel(placed.spec), placed.bounds.centerX(), baseline, facePaint)
         }
 
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.

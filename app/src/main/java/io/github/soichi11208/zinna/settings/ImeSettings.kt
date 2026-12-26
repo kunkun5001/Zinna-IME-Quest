@@ -292,6 +292,40 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
+    /** Drop a trailing ？/? from voice results (Quest's recognizer adds it spuriously). */
+    var stripVoiceQuestionMark: Boolean
+        get() = prefs.getBoolean(KEY_STRIP_VOICE_QUESTION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_STRIP_VOICE_QUESTION, value).apply()
+            bumpRevision()
+        }
+
+    /** Show a 1-0 number row above the qwerty planes. */
+    var qwertyNumberRow: Boolean
+        get() = prefs.getBoolean(KEY_QWERTY_NUMBER_ROW, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_QWERTY_NUMBER_ROW, value).apply()
+            bumpRevision()
+        }
+
+    /** Toolbar item ids shown on the idle strip, in order. See ToolbarItems in the service. */
+    var toolbarItems: List<String>
+        get() = prefs.getString(KEY_TOOLBAR_ITEMS, null)
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: DEFAULT_TOOLBAR_ITEMS
+        set(value) {
+            prefs.edit().putString(KEY_TOOLBAR_ITEMS, value.joinToString(",")).apply()
+            bumpRevision()
+        }
+
+    /** Pop the newest clipping up on the strip for a one-tap paste. */
+    var clipboardPopup: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_POPUP, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CLIPBOARD_POPUP, value).apply()
+            bumpRevision()
+        }
+
     /** Vibration strength 0-100; 0 turns key vibration off. */
     var hapticStrength: Int
         get() = prefs.getInt(KEY_HAPTIC_STRENGTH, DEFAULT_HAPTIC_STRENGTH).coerceIn(0, 100)
@@ -368,6 +402,11 @@ class ImeSettings(context: Context) {
         private const val KEY_KEY_SOUND = "key_sound_enabled"
         private const val KEY_KEY_SOUND_VOLUME = "key_sound_volume"
         private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+        private const val KEY_STRIP_VOICE_QUESTION = "strip_voice_question"
+        private const val KEY_QWERTY_NUMBER_ROW = "qwerty_number_row"
+        private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
+        private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
+        val DEFAULT_TOOLBAR_ITEMS = listOf("clipboard", "undo", "settings", "symbols")
 
         /** Zero means the toggle cycle never settles by itself. See [toggleConfirmDelayMs]. */
         const val MIN_TOGGLE_CONFIRM_DELAY_MS = 0

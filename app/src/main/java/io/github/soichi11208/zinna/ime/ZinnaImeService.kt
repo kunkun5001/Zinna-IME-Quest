@@ -57,6 +57,7 @@ import io.github.soichi11208.zinna.keyboard.IconChipTextView
 import io.github.soichi11208.zinna.keyboard.InputFieldView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
+import io.github.soichi11208.zinna.keyboard.totalHeightCapPx
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.keyboard.resolveThreeStateLayout
 import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
@@ -204,6 +205,7 @@ class ZinnaImeService : InputMethodService() {
                         latest.second,
                         runCatching { contentResolver.getType(latest.second) }
                             .getOrNull() ?: "image/png",
+                        isScreenshot = true,
                     )
                 )
                 refreshClipboardDisplay()
@@ -283,6 +285,10 @@ class ZinnaImeService : InputMethodService() {
     private val popupHandler = Handler(Looper.getMainLooper())
     private val clearPopup = Runnable {
         popupEntry = null
+        // Taken down directly, not only via showIdleActions: a popup
+        // shown mid-dictation over the candidates is not the idle
+        // strip's to clear, and it must still expire on time.
+        candidateView?.hidePastePopup()
         if (stripContent == StripContent.IDLE_ACTIONS) showIdleActions()
     }
     private var inputViewShown = false
@@ -299,6 +305,14 @@ class ZinnaImeService : InputMethodService() {
         } else {
             // Held until the keyboard opens; onStartInputView arms the timer.
             popupExpiresAtMs = System.currentTimeMillis() + CLIP_POPUP_PENDING_MS
+        }
+        // Mid-dictation the popup goes up at once, sharing the strip
+        // with the partial result. The idle path would also show it,
+        // but only when the strip is idle — dictating over a
+        // composition leaves the candidates in charge of the strip,
+        // and a screenshot taken then still deserves its popup.
+        if (voiceListening && inputViewShown) {
+            candidateView?.let { showPastePopupFor(entry, it) }
         }
     }
 
@@ -501,6 +515,13 @@ class ZinnaImeService : InputMethodService() {
         candidateView?.setMicListening(true)
         candidateView?.setVoiceListening(true, voiceMinimized)
         candidateView?.setVoiceStatus("聞き取り中…")
+        // A clipping still inside its popup window (copied just
+        // before dictation started, over a composition) shares the
+        // strip with the partial result rather than waiting for
+        // dictation to end.
+        popupEntry?.let { entry ->
+            candidateView?.let { showPastePopupFor(entry, it) }
+        }
         updateKeyboardVisibility()
         runCatching { recognizer.startListening(intent) }
             .onFailure {
@@ -721,6 +742,11 @@ class ZinnaImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
+        // A rebuild closes whatever overlay was up, ☰ menu included,
+        // so edit mode ends with it. Callers that want the menu back
+        // (a toggle item tapped in it) re-show it explicitly.
+        toolbarMenuOpen = false
+        endToolbarEditMode()
         // A rebuild (settings preview, configuration change) keeps the plane
         // the user was on instead of bouncing back to kana every slider move.
         val loaded = (layout?.id?.let { repository.loadLayout(it) }
@@ -747,8 +773,11 @@ class ZinnaImeService : InputMethodService() {
             hapticStrength = settings.hapticStrength
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
-            micVisible = "voice" in settings.toolbarItems
-            menuListener = { showToolbarMenu() }
+            // ☰ toggles: tapping it again closes the menu (and with
+            // it, edit mode — see closeOverlay).
+            menuListener = {
+                if (toolbarMenuOpen) closeOverlay() else showToolbarMenu()
+            }
             toolbarEditMode = menuEditMode
             onToolbarEditDrop = { id, rawX, rawY -> onToolbarStripDrop(id, rawX, rawY) }
             voiceCancelListener = { cancelVoiceByUser() }
@@ -800,15 +829,20 @@ class ZinnaImeService : InputMethodService() {
         inputPreviewView = preview
         val previewHeight = (theme.keyHeightDp * INPUT_PREVIEW_HEIGHT_FRACTION *
             resources.displayMetrics.density).toInt()
-        // Total-height cap: the strip at its (thinner) default plus the
-        // natural key area. Raising the strip or showing the preview
-        // shrinks the keys rather than sinking the keyboard.
-        val rowCount = loaded?.rows?.size ?: 4
-        val maxTotalHeight = (
-            theme.keyHeightDp * (
-                ImeSettings.DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE + rowCount
-                ) * resources.displayMetrics.density
-            ).toInt()
+        // Total-height cap: the strip at its (thinner) default plus a
+        // four-row key area, whatever plane is current. Showing the
+        // preview (or a fifth row, qwerty + number row) shrinks the
+        // keys rather than sinking the keyboard. The row count must
+        // NOT come from the loaded plane: a rebuild while the
+        // five-row plane was current — any settings change rebuilds,
+        // vibration strength included — raised the cap by a key
+        // height past what the Quest panel shows and the bottom row
+        // slid out of sight, until a plane switch dropped the
+        // natural height again. See totalHeightCapPx.
+        val maxTotalHeight = totalHeightCapPx(
+            theme.keyHeightDp * resources.displayMetrics.density,
+            ImeSettings.DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE,
+        )
 
         val keyboard = FlickKeyboardView(this).apply {
             theme = this@ZinnaImeService.theme
@@ -841,6 +875,10 @@ class ZinnaImeService : InputMethodService() {
         sidePanelView = sidePanel
 
         candidateView = candidates
+        // The right area is part of the strip from the first frame,
+        // not something showIdleActions adds later: candidates can
+        // be what a rebuild lands on.
+        refreshRightActions()
         stripContent = StripContent.IDLE_ACTIONS
         keyboardView = keyboard
         // A rebuild (settings preview, configuration change) must not unfold
@@ -958,6 +996,11 @@ class ZinnaImeService : InputMethodService() {
      */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        // The rebuild closes whatever overlay was up, menu included,
+        // so edit mode ends with it rather than surviving into a
+        // strip with no menu under it.
+        toolbarMenuOpen = false
+        endToolbarEditMode()
         setInputView(onCreateInputView())
     }
 
@@ -1826,9 +1869,10 @@ class ZinnaImeService : InputMethodService() {
             if (secretMode) R.drawable.ic_lock else R.drawable.ic_lock_open,
             selected = secretMode,
         ) { toggleSecretMode() },
-        // Voice is a toolbar item rendered at the strip's right end
-        // (the round mic button), not in the icon row; see
-        // showIdleActions. Dragging it to the menu hides the button.
+        // Voice is an ordinary toolbar item: in the right area it
+        // renders as the round mic button, in the left row as an
+        // icon chip, in the menu not at all (except mid-dictation,
+        // when the mic is forced to the right end).
         ToolbarItem("voice", "音声入力", R.drawable.ic_mic) { onMicButton() },
         ToolbarItem("dictionary", "辞書", R.drawable.ic_dictionary) {
             runCatching {
@@ -1839,6 +1883,77 @@ class ZinnaImeService : InputMethodService() {
             }.onFailure { Log.w(TAG, "could not open user dictionary", it) }
         },
     )
+
+    /** A toolbar item as an icon-only strip action. */
+    private fun toolbarAction(
+        item: ToolbarItem,
+    ): CandidateStripView.Action = CandidateStripView.Action(
+        // Icon-only on the strip; the label survives as the spoken
+        // name and in the ☰ menu chips, where there is room to read it.
+        label = "",
+        id = item.id,
+        iconRes = item.iconRes,
+        contentDescription = item.label,
+    ) { item.run() }
+
+    /** Pushes the stored right-area list into the strip. */
+    private fun refreshRightActions() {
+        val byId = toolbarItems().associateBy { it.id }
+        candidateView?.setRightActions(
+            settings.toolbarRightItems.mapNotNull { byId[it] }
+                .map { toolbarAction(it) }
+        )
+    }
+
+    /**
+     * The paste popup for [entry], in the shape the clipping calls
+     * for: a screenshot is preview + 「スクリーンショット」, a text
+     * clip is clipboard mark + the text, any other image is preview
+     * + 「貼り付け」.
+     */
+    private fun showPastePopupFor(
+        entry: ClipboardHistory.Entry,
+        view: CandidateStripView,
+    ) {
+        when (entry) {
+            is ClipboardHistory.Entry.Text -> view.showPastePopup(
+                previewText = chipLabel(entry.text),
+                thumbnail = null,
+                label = "",
+                iconRes = R.drawable.ic_clipboard,
+                contentDescription = "貼り付け: " + chipLabel(entry.text),
+            ) { pasteEntry(entry) }
+            is ClipboardHistory.Entry.Image -> {
+                val thumbnail = runCatching {
+                    contentResolver.loadThumbnail(
+                        entry.uri, android.util.Size(256, 256), null,
+                    )
+                }.getOrNull()
+                view.showPastePopup(
+                    previewText = null,
+                    thumbnail = thumbnail,
+                    label = if (entry.isScreenshot) {
+                        "スクリーンショット"
+                    } else {
+                        "貼り付け"
+                    },
+                    // No preview to show: the clipboard mark stands
+                    // in at the left so the button still reads as a
+                    // clipping, not a bare label.
+                    iconRes = if (thumbnail == null) {
+                        R.drawable.ic_clipboard
+                    } else {
+                        0
+                    },
+                    contentDescription = if (entry.isScreenshot) {
+                        "スクリーンショットを貼り付け"
+                    } else {
+                        "画像を貼り付け"
+                    },
+                ) { pasteEntry(entry) }
+            }
+        }
+    }
 
     /**
      * What the strip shows when there is nothing to convert: the user's toolbar.
@@ -1853,58 +1968,39 @@ class ZinnaImeService : InputMethodService() {
         currentFocusedCandidate = -1
         refreshSideCandidates()
         val view = candidateView ?: return
-        // A just-copied clipping takes the whole strip as one big centred
-        // paste button — toolbar gone, preview at its left — until it
-        // expires or is pasted, when the toolbar comes back. It used to be
-        // a chip shoving the toolbar aside, which was easy to miss and
-        // cramped everything else.
-        popupEntry?.let { entry ->
-            when (entry) {
-                is ClipboardHistory.Entry.Text -> view.showPastePopup(
-                    previewText = chipLabel(entry.text),
-                    thumbnail = null,
-                    contentDescription = "貼り付け: " + chipLabel(entry.text),
-                ) { pasteEntry(entry) }
-                is ClipboardHistory.Entry.Image -> view.showPastePopup(
-                    previewText = null,
-                    thumbnail = runCatching {
-                        contentResolver.loadThumbnail(
-                            entry.uri, android.util.Size(256, 256), null,
-                        )
-                    }.getOrNull(),
-                    contentDescription = "画像を貼り付け",
-                ) { pasteEntry(entry) }
-            }
-            return
-        }
-        view.hidePastePopup()
+        refreshRightActions()
+        // A just-copied clipping takes the centre of the strip as one
+        // big paste button — toolbar gone — until it expires or is
+        // pasted, when the toolbar comes back. It used to be a chip
+        // shoving the toolbar aside, which was easy to miss and
+        // cramped everything else. The left row is still refreshed
+        // underneath, so expiry reveals the current toolbar, not a
+        // stale one (and mid-dictation the popup shares the centre
+        // with the partial result instead of replacing the row).
         val actions = mutableListOf<CandidateStripView.Action>()
         // Secret mode must be visible even when its toggle is not on the toolbar —
         // learning being silently off is exactly the state that needs announcing.
         // Tapping the notice turns it off. Skipped when the toggle itself is already
         // on the strip, where its ON label says the same thing.
-        if (secretMode && "secret" !in settings.toolbarItems) {
+        if (secretMode &&
+            "secret" !in settings.toolbarItems &&
+            "secret" !in settings.toolbarRightItems
+        ) {
             actions += CandidateStripView.Action(
                 "", iconRes = R.drawable.ic_lock, contentDescription = "学習停止中",
             ) { toggleSecretMode() }
         }
-        // Voice on the toolbar = the round button at the right end;
-        // in the menu, no button. It never joins the icon row.
-        view.micVisible = "voice" in settings.toolbarItems
         val byId = toolbarItems().associateBy { it.id }
         for (id in settings.toolbarItems) {
-            if (id == "voice") continue
             val item = byId[id] ?: continue
-            // Icon-only on the strip; the label survives as the spoken name
-            // and in the ☰ menu chips, where there is room to read it.
-            actions += CandidateStripView.Action(
-                label = "",
-                id = item.id,
-                iconRes = item.iconRes,
-                contentDescription = item.label,
-            ) { item.run() }
+            actions += toolbarAction(item)
         }
         view.setActions(actions)
+        popupEntry?.let { entry ->
+            showPastePopupFor(entry, view)
+            return
+        }
+        view.hidePastePopup()
     }
 
     // --- Spare column (cursor pad / expanded candidates) ---
@@ -2130,11 +2226,36 @@ class ZinnaImeService : InputMethodService() {
         }
 
     /**
+     * Ends toolbar drag editing. Every path that closes the ☰ menu
+     * goes through here — the close chip, ☰ again, picking an item,
+     * another overlay replacing the menu, the keyboard closing, a
+     * configuration rebuild — so edit mode can never outlive the
+     * menu it belongs to and leave the strip's taps dead.
+     */
+    private fun endToolbarEditMode() {
+        if (!menuEditMode) return
+        menuEditMode = false
+        candidateView?.toolbarEditMode = false
+    }
+
+    /**
      * Shows [content] over the whole key area, Gboard-menu style. The overlay takes the
      * keyboard's measured height so the panel does not jump when it opens.
+     *
+     * [isToolbarMenu] marks the ☰ menu itself; any other overlay
+     * replacing it closes the menu, and with it edit mode.
      */
-    private fun showOverlay(title: String, headerExtra: TextView?, content: View) {
+    private fun showOverlay(
+        title: String,
+        headerExtra: TextView?,
+        content: View,
+        isToolbarMenu: Boolean = false,
+    ) {
         val overlay = overlayView ?: return
+        if (!isToolbarMenu && toolbarMenuOpen) {
+            toolbarMenuOpen = false
+            endToolbarEditMode()
+        }
         // While minimised the keyboard has no height to lend; four strip
         // heights keeps the panel usable instead of wrapping to the header.
         val keyboardHeight = keyboardView?.height?.takeIf { it > 0 }
@@ -2173,8 +2294,7 @@ class ZinnaImeService : InputMethodService() {
     private fun closeOverlay() {
         toolbarMenuOpen = false
         if (menuEditMode) {
-            menuEditMode = false
-            candidateView?.toolbarEditMode = false
+            endToolbarEditMode()
             if (!isComposing) showIdleActions()
         }
         if (!overlayOpen) return
@@ -2218,9 +2338,10 @@ class ZinnaImeService : InputMethodService() {
 
     /**
      * The ☰ menu: every toolbar item as a chip. The pencil toggles edit
-     * mode, where chips are dragged between the toolbar zone and the
-     * menu zone (and reordered within the toolbar), Gboard style. Every
-     * drop saves and refreshes the strip behind the menu at once.
+     * mode, where chips are dragged between the menu, the left toolbar
+     * row and the right area (and reordered within each), Gboard style.
+     * Every drop saves and refreshes the strip behind the menu at once.
+     * Closing the menu by any route ends edit mode with it.
      */
     private var menuEditMode = false
 
@@ -2244,13 +2365,18 @@ class ZinnaImeService : InputMethodService() {
         }
         if (menuEditMode) {
             // Direct drag editing, Gboard style: the menu below holds
-            // only what is NOT on the toolbar. Drag a chip up onto the
-            // actual toolbar strip above to put it there; drag a
-            // toolbar icon sideways to reorder or down into this menu
-            // to take it off. No separate zone copy of the toolbar.
-            val menuItems = toolbarItems().filter { it.id !in settings.toolbarItems }
+            // only what is on neither the left row nor the right area.
+            // Drag a chip up onto the actual strip above to put it
+            // there — onto the right end for the right area; drag a
+            // strip icon sideways to reorder or move between the row
+            // and the area, or down into this menu to take it off.
+            // No separate zone copy of the toolbar.
+            val menuItems = toolbarItems().filter {
+                it.id !in settings.toolbarItems &&
+                    it.id !in settings.toolbarRightItems
+            }
             val hint = TextView(this).apply {
-                text = "項目を上のツールバーへドラッグ。ツールバーのアイコンは横ドラッグで並び替え、下へドラッグでメニューへ戻ります"
+                text = "項目を上のツールバーへドラッグ（右端へ落とすと右エリア）。アイコンは横ドラッグで並び替え・左右移動、下へドラッグでメニューへ戻ります"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp - 2)
                 setTextColor(theme.candidateTextColor)
                 setPadding(dp(16), dp(8), dp(16), dp(4))
@@ -2269,7 +2395,7 @@ class ZinnaImeService : InputMethodService() {
                     ),
                 )
             }
-            showOverlay("メニュー", pencil, column)
+            showOverlay("メニュー", pencil, column, isToolbarMenu = true)
             return
         }
         val chips = toolbarItems().map { item ->
@@ -2281,17 +2407,19 @@ class ZinnaImeService : InputMethodService() {
                     // Cycling a setting must not slam the menu shut:
                     // run it, then re-show the menu so the label's
                     // current value updates in place. Some toggles
-                    // rebuild the whole input view; re-showing after
-                    // that lands the menu on the new views.
+                    // rebuild the whole input view (which closes the
+                    // menu and ends edit mode); re-showing after that
+                    // lands the menu on the new views.
+                    val menuWasOpen = toolbarMenuOpen
                     item.run()
-                    if (toolbarMenuOpen) showToolbarMenu()
+                    if (menuWasOpen) showToolbarMenu()
                 } else {
                     closeOverlay()
                     item.run()
                 }
             }
         }
-        showOverlay("メニュー", pencil, chipGrid(chips))
+        showOverlay("メニュー", pencil, chipGrid(chips), isToolbarMenu = true)
     }
 
     /**
@@ -2350,24 +2478,37 @@ class ZinnaImeService : InputMethodService() {
         }
     }
 
-    /** Insertion index in the stored toolbar list for a drop at [rawX]. */
-    private fun toolbarInsertIndex(rawX: Float, excludingId: String?): Int {
-        val centers = candidateView?.toolbarRowCenters().orEmpty()
-            .filter { it.first != excludingId }
-        val rowIndex = centers.indexOfFirst { rawX < it.second }
-            .let { if (it < 0) centers.size else it }
-        // Map the row position back into the stored list, which may
-        // also hold voice (rendered as the mic button, not in the row).
-        val stored = settings.toolbarItems.filter { it != excludingId }
-        if (rowIndex >= centers.size) {
-            // Past the last row icon: append, but keep voice at the end
-            // so the mic stays the rightmost thing conceptually.
-            val voiceAt = stored.indexOf("voice")
-            return if (voiceAt >= 0) voiceAt else stored.size
-        }
-        val anchorId = centers[rowIndex].first
-        val anchorAt = stored.indexOf(anchorId)
-        return if (anchorAt >= 0) anchorAt else stored.size
+    /**
+     * Insertion index in a stored list for a drop at [rawX], given
+     * the on-screen [centers] of that list's items. The drop lands
+     * before the first item whose centre is right of it; past the
+     * last centre it appends. [excludingId] is the item being
+     * dragged, already out of both lists for the calculation.
+     */
+    private fun toolbarInsertIndex(
+        centers: List<Pair<String, Float>>,
+        stored: List<String>,
+        rawX: Float,
+        excludingId: String?,
+    ): Int {
+        val visible = centers.filter { it.first != excludingId }
+        val rest = stored.filter { it != excludingId }
+        val rowIndex = visible.indexOfFirst { rawX < it.second }
+            .let { if (it < 0) visible.size else it }
+        if (rowIndex >= visible.size) return rest.size
+        val anchorAt = rest.indexOf(visible[rowIndex].first)
+        return if (anchorAt >= 0) anchorAt else rest.size
+    }
+
+    /** Saves both lists and refreshes strip + menu after a drop. */
+    private fun finishToolbarEditDrop(left: List<String>, right: List<String>) {
+        settings.setToolbarLists(left, right)
+        // The right area refreshes even mid-composition: its chips
+        // are on show beside the candidates, and the next drop's
+        // zone arithmetic reads their positions.
+        refreshRightActions()
+        if (!isComposing) showIdleActions()
+        if (toolbarMenuOpen) showToolbarMenu()
     }
 
     private fun onMenuChipDrop(itemId: String, rawX: Float, rawY: Float) {
@@ -2376,37 +2517,53 @@ class ZinnaImeService : InputMethodService() {
         // The strip sits directly above the overlay; allow a little
         // slack below it so aiming at its bottom edge still counts.
         if (rawY > bounds.bottom + dp(24)) return
-        if (itemId in settings.toolbarItems) return
-        val ids = settings.toolbarItems.toMutableList()
-        if (itemId == "voice") {
-            ids += itemId
-        } else {
-            ids.add(toolbarInsertIndex(rawX, excludingId = null), itemId)
+        if (itemId in settings.toolbarItems ||
+            itemId in settings.toolbarRightItems
+        ) {
+            return
         }
-        settings.toolbarItems = ids
-        if (!isComposing) showIdleActions()
-        showToolbarMenu()
+        val left = settings.toolbarItems.toMutableList()
+        val right = settings.toolbarRightItems.toMutableList()
+        if (rawX >= strip.rightZoneLeftScreenX()) {
+            val index = toolbarInsertIndex(
+                strip.rightAreaCenters(), right, rawX, excludingId = null,
+            )
+            right.add(index.coerceIn(0, right.size), itemId)
+        } else {
+            val index = toolbarInsertIndex(
+                strip.toolbarRowCenters(), left, rawX, excludingId = null,
+            )
+            left.add(index.coerceIn(0, left.size), itemId)
+        }
+        finishToolbarEditDrop(left, right)
     }
 
     /**
-     * A toolbar icon (or the mic button) was dragged on the strip:
-     * below the strip means back to the menu, sideways means reorder.
+     * A strip icon (left row, right area, or the mic) was dragged:
+     * below the strip means back to the menu; on the strip, the
+     * drop zone decides — right area or left row — and the position
+     * within it the order. Voice moves like anything else.
      */
     private fun onToolbarStripDrop(itemId: String, rawX: Float, rawY: Float) {
         val strip = candidateView ?: return
         val bounds = strip.screenBounds()
-        if (rawY > bounds.bottom + dp(24)) {
-            settings.toolbarItems = settings.toolbarItems.filter { it != itemId }
-        } else if (itemId != "voice") {
-            val rest = settings.toolbarItems.filter { it != itemId }
-            val index = toolbarInsertIndex(rawX, excludingId = itemId)
-            settings.toolbarItems =
-                rest.toMutableList().apply { add(index.coerceIn(0, size), itemId) }
-        } else {
-            return
+        val left = settings.toolbarItems.filter { it != itemId }.toMutableList()
+        val right = settings.toolbarRightItems.filter { it != itemId }
+            .toMutableList()
+        if (rawY <= bounds.bottom + dp(24)) {
+            if (rawX >= strip.rightZoneLeftScreenX()) {
+                val index = toolbarInsertIndex(
+                    strip.rightAreaCenters(), right, rawX, excludingId = itemId,
+                )
+                right.add(index.coerceIn(0, right.size), itemId)
+            } else {
+                val index = toolbarInsertIndex(
+                    strip.toolbarRowCenters(), left, rawX, excludingId = itemId,
+                )
+                left.add(index.coerceIn(0, left.size), itemId)
+            }
         }
-        if (!isComposing) showIdleActions()
-        if (toolbarMenuOpen) showToolbarMenu()
+        finishToolbarEditDrop(left, right)
     }
 
     /**
@@ -2678,7 +2835,11 @@ class ZinnaImeService : InputMethodService() {
                         )
                     }
                     setOnClickListener {
-                        pasteEntry(ClipboardHistory.Entry.Image(uri, "image/png"))
+                        pasteEntry(
+                            ClipboardHistory.Entry.Image(
+                                uri, "image/png", isScreenshot = true,
+                            )
+                        )
                     }
                 }
                 row?.addView(
@@ -2762,7 +2923,7 @@ class ZinnaImeService : InputMethodService() {
                     }
                 }, LinearLayout.LayoutParams(dp(96), dp(96)))
                 content.addView(TextView(this).apply {
-                    text = "画像"
+                    text = if (entry.isScreenshot) "スクリーンショット" else "画像"
                     setTextColor(theme.candidateTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
                     setPadding(dp(16), 0, 0, 0)

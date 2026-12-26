@@ -333,6 +333,59 @@ fun cappedBodyHeight(
 }
 
 /**
+ * Rows the total-height cap is budgeted for, whatever plane is
+ * showing. Every shipped layout has four rows; the qwerty number
+ * row makes five, and those five share the four-row budget (rows
+ * squeeze) instead of raising it.
+ */
+const val BASE_KEY_ROWS = 4
+
+/**
+ * Total-height cap in pixels for a key height of [keyHeightPx] and
+ * a candidate strip [stripHeightScale] keys tall.
+ *
+ * Deliberately NOT a function of the current plane's row count.
+ * It used to be, and that was the sinking keyboard: rebuilding the
+ * input view while a five-row plane (qwerty + number row) was
+ * current — which any settings change does, vibration strength
+ * included, since the service rebuilds on a settings revision —
+ * raised the cap by a whole key height, past what the Quest panel
+ * shows, and the bottom row slid out of sight. Switching plane to
+ * a four-row layout dropped the natural height back under the
+ * inflated cap, so it looked fixed until the next rebuild on the
+ * five-row plane. A fixed four-row budget makes the window height
+ * invariant across rebuilds and plane switches.
+ */
+fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
+    (keyHeightPx * (stripHeightScale + BASE_KEY_ROWS)).toInt()
+
+/**
+ * Body height under both the total-height cap and the height the
+ * window actually offered ([availableHeight], already net of
+ * padding; [Int.MAX_VALUE] when the spec was unspecified).
+ *
+ * The offered height must bind even when it is smaller than the
+ * cap: a rebuilt input view can be measured against the existing
+ * window's exact height, and laying children out past it — the
+ * old behaviour, which only capped the measured dimension via
+ * resolveSize — leaves the bottom of the keyboard outside the
+ * window, clipped. Pure arithmetic, like [cappedBodyHeight].
+ */
+fun windowBodyHeight(
+    naturalBodyHeight: Int,
+    stripHeight: Int,
+    previewHeight: Int,
+    maxTotalHeight: Int,
+    availableHeight: Int,
+): Int {
+    val cap = minOf(
+        if (maxTotalHeight > 0) maxTotalHeight else Int.MAX_VALUE,
+        availableHeight,
+    )
+    return cappedBodyHeight(naturalBodyHeight, stripHeight, previewHeight, cap)
+}
+
+/**
  * The whole IME window: panel background and candidate strip at
  * [widthFraction] of the window aligned to [alignment], the key rows
  * spanning the full window width (each row places itself inside that span,
@@ -402,6 +455,14 @@ class KeyboardWindowLayout(
     private var backdropLeft = 0
     private var bodyHeight = 0
     private var previewHeight = 0
+
+    /**
+     * Strip height actually laid out: [stripHeightPx], unless the
+     * window offered less room than preview + strip alone, in which
+     * case the strip gives up the difference rather than pushing
+     * the body past the window's bottom edge.
+     */
+    private var measuredStripHeight = 0
     private var side: SparePlacement? = null
 
     init {
@@ -434,21 +495,41 @@ class KeyboardWindowLayout(
         )
         val keyboardHeight = keyboard.measuredHeight
         val overlayHeight = overlay.layoutParams?.height?.takeIf { it > 0 } ?: keyboardHeight
+        // The height the window actually offered, net of padding
+        // (the bottom system-bar inset lives in the padding, so it
+        // is inside this budget, not added on top of it). An
+        // unspecified spec offers whatever the content wants. This
+        // binds alongside the total-height cap: ignoring it and
+        // laying children out past the offered height is what left
+        // the keyboard's bottom clipped after a rebuild measured
+        // against the existing window.
+        val availableHeight = if (
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED
+        ) {
+            Int.MAX_VALUE
+        } else {
+            (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom)
+                .coerceAtLeast(0)
+        }
         // The preview field sits above the strip, except minimised, where
         // the folded bar keeps its stable strip-only form.
         previewHeight = if (minimized || preview.visibility == GONE) {
             0
         } else {
-            previewHeightPx
+            minOf(previewHeightPx, availableHeight)
         }
+        measuredStripHeight = minOf(
+            stripHeightPx, (availableHeight - previewHeight).coerceAtLeast(0),
+        )
         val naturalBody = when {
             stripExpanded -> keyboardHeight
             overlay.visibility != GONE -> overlayHeight
             keyboard.visibility != GONE -> keyboardHeight
             else -> 0
         }
-        bodyHeight = cappedBodyHeight(
-            naturalBody, stripHeightPx, previewHeight, maxTotalHeightPx,
+        bodyHeight = windowBodyHeight(
+            naturalBody, measuredStripHeight, previewHeight,
+            maxTotalHeightPx, availableHeight,
         )
         if (overlay.visibility != GONE) {
             overlay.measure(
@@ -463,7 +544,7 @@ class KeyboardWindowLayout(
                 MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY),
             )
         }
-        val totalHeight = previewHeight + stripHeightPx + bodyHeight
+        val totalHeight = previewHeight + measuredStripHeight + bodyHeight
         // The spare column only exists beside a visible key area: minimised,
         // expanded, or overlaid, there is no column to fill.
         side = if (
@@ -498,7 +579,7 @@ class KeyboardWindowLayout(
         strip.measure(
             MeasureSpec.makeMeasureSpec(stripWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(
-                if (stripExpanded) stripHeightPx + bodyHeight else stripHeightPx,
+                if (stripExpanded) measuredStripHeight + bodyHeight else measuredStripHeight,
                 MeasureSpec.EXACTLY,
             ),
         )
@@ -543,7 +624,7 @@ class KeyboardWindowLayout(
         val contentLeft = paddingLeft
         val contentTop = paddingTop
         val panelX = contentLeft + panelLeft
-        val bodyTop = contentTop + previewHeight + stripHeightPx
+        val bodyTop = contentTop + previewHeight + measuredStripHeight
         // The background runs into the bottom inset so the panel reaches the
         // screen edge while the keys sit clear of the navigation bar.
         panel.layout(

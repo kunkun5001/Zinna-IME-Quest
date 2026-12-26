@@ -458,36 +458,92 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * Toolbar item ids shown on the idle strip, in order. See
-     * ToolbarItems in the service. Voice used to be a fixed fixture
-     * outside this list; it is a toolbar item now (rendered at the
-     * strip's right end), so a saved list from before gets it appended
-     * once — after that, dragging it to the menu sticks.
+     * Toolbar item ids shown in the idle strip's left/centre row, in
+     * order. See ToolbarItems in the service. The strip also has an
+     * independent right-hand area ([toolbarRightItems]); an item lives
+     * in exactly one of the left row, the right area, or the ☰ menu.
+     * Voice is an ordinary item in this scheme — it merely happens to
+     * start out in the right area (see [migrateToolbarLists]).
      */
     var toolbarItems: List<String>
         get() {
-            val saved = prefs.getString(KEY_TOOLBAR_ITEMS, null)
-                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-                ?: return DEFAULT_TOOLBAR_ITEMS
-            if ("voice" !in saved &&
-                !prefs.getBoolean(KEY_TOOLBAR_VOICE_MIGRATED, false)
-            ) {
-                val migrated = saved + "voice"
-                prefs.edit()
-                    .putString(KEY_TOOLBAR_ITEMS, migrated.joinToString(","))
-                    .putBoolean(KEY_TOOLBAR_VOICE_MIGRATED, true)
-                    .apply()
-                return migrated
-            }
-            return saved
+            ensureToolbarListsMigrated()
+            return decodeToolbarIds(prefs.getString(KEY_TOOLBAR_ITEMS, null))
         }
         set(value) {
+            ensureToolbarListsMigrated()
             prefs.edit()
-                .putString(KEY_TOOLBAR_ITEMS, value.joinToString(","))
-                .putBoolean(KEY_TOOLBAR_VOICE_MIGRATED, true)
+                .putString(KEY_TOOLBAR_ITEMS, value.distinct().joinToString(","))
                 .apply()
             bumpRevision()
         }
+
+    /**
+     * Toolbar item ids shown in the strip's independent right-hand
+     * area, in order; the last one is the rightmost thing on the
+     * strip. Any item may live there, not just voice.
+     */
+    var toolbarRightItems: List<String>
+        get() {
+            ensureToolbarListsMigrated()
+            return decodeToolbarIds(prefs.getString(KEY_TOOLBAR_RIGHT_ITEMS, null))
+        }
+        set(value) {
+            ensureToolbarListsMigrated()
+            prefs.edit()
+                .putString(
+                    KEY_TOOLBAR_RIGHT_ITEMS, value.distinct().joinToString(","),
+                )
+                .apply()
+            bumpRevision()
+        }
+
+    /**
+     * Writes both toolbar lists at once, for a drag that moves an item
+     * between them: two separate writes would pass through a state
+     * where the item is in both lists (or neither) and the settings
+     * listener could rebuild from it. The lists are kept disjoint —
+     * the right area wins a duplicate.
+     */
+    fun setToolbarLists(left: List<String>, right: List<String>) {
+        ensureToolbarListsMigrated()
+        val rightIds = right.distinct()
+        val leftIds = left.distinct().filter { it !in rightIds }
+        prefs.edit()
+            .putString(KEY_TOOLBAR_ITEMS, leftIds.joinToString(","))
+            .putString(KEY_TOOLBAR_RIGHT_ITEMS, rightIds.joinToString(","))
+            .apply()
+        bumpRevision()
+    }
+
+    private fun decodeToolbarIds(stored: String?): List<String> =
+        stored?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?.distinct() ?: emptyList()
+
+    /**
+     * One-time split of the old single toolbar list into left + right.
+     *
+     * Runs lazily on first read rather than in init so constructing
+     * settings stays read-only for the common case. The migration
+     * write deliberately does not bump the revision (the old voice
+     * migration did not either): it is first read while the input
+     * view is being built, and a bump would make the change listener
+     * rebuild the view it is in the middle of building.
+     */
+    private fun ensureToolbarListsMigrated() {
+        if (prefs.contains(KEY_TOOLBAR_RIGHT_ITEMS)) return
+        val savedLeft = prefs.getString(KEY_TOOLBAR_ITEMS, null)
+            ?.let { decodeToolbarIds(it) }
+        val (left, right) = migrateToolbarLists(
+            savedLeft,
+            prefs.getBoolean(KEY_TOOLBAR_VOICE_MIGRATED, false),
+        )
+        prefs.edit()
+            .putString(KEY_TOOLBAR_ITEMS, left.joinToString(","))
+            .putString(KEY_TOOLBAR_RIGHT_ITEMS, right.joinToString(","))
+            .putBoolean(KEY_TOOLBAR_VOICE_MIGRATED, true)
+            .apply()
+    }
 
     /** Which speech recognition service voice input binds. See [VoiceProvider]. */
     var voiceProvider: VoiceProvider
@@ -664,13 +720,45 @@ class ImeSettings(context: Context) {
             return List(MAX_ROW_ALIGNMENTS) { RowAlignment.of(names.getOrNull(it)?.trim()) }
         }
         private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
+        private const val KEY_TOOLBAR_RIGHT_ITEMS = "toolbar_right_items"
         private const val KEY_TOOLBAR_VOICE_MIGRATED = "toolbar_voice_migrated"
         private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
         private const val KEY_VOICE_PROVIDER = "voice_provider"
         private const val KEY_VOICE_MINIMIZED = "voice_minimized"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
+        /** Left row on a fresh install; voice starts in the right area. */
         val DEFAULT_TOOLBAR_ITEMS =
-            listOf("clipboard", "undo", "settings", "symbols", "voice")
+            listOf("clipboard", "undo", "settings", "symbols")
+        val DEFAULT_TOOLBAR_RIGHT_ITEMS = listOf("voice")
+
+        /**
+         * Splits a pre-right-area saved toolbar list into (left, right).
+         *
+         * Voice was rendered at the strip's right end wherever it sat
+         * in the old list, so it moves to the right area and the rest
+         * keep their order on the left. A saved list without voice
+         * means one of two things, told apart by [voiceMigrated]:
+         * before voice became a toolbar item at all (not migrated —
+         * it was a fixed right-end fixture, so the right area gets
+         * it), or the user dragged it into the menu (migrated — the
+         * right area starts empty and stays that way). A null list is
+         * a fresh install and gets the defaults. Pure so the rules
+         * can be tested without SharedPreferences.
+         */
+        fun migrateToolbarLists(
+            savedLeft: List<String>?,
+            voiceMigrated: Boolean,
+        ): Pair<List<String>, List<String>> {
+            if (savedLeft == null) {
+                return DEFAULT_TOOLBAR_ITEMS to DEFAULT_TOOLBAR_RIGHT_ITEMS
+            }
+            val saved = savedLeft.distinct()
+            return if ("voice" in saved || !voiceMigrated) {
+                saved.filter { it != "voice" } to listOf("voice")
+            } else {
+                saved to emptyList()
+            }
+        }
 
         /** How many picked emoji the panel's 最近 tab remembers. */
         const val MAX_RECENT_EMOJIS = 32

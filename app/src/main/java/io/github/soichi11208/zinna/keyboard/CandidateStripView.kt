@@ -30,12 +30,14 @@ import io.github.soichi11208.zinna.ime.MozcSession
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 
 /**
- * Horizontal strip of conversion candidates.
- *
- * Built out of plain TextViews rather than a RecyclerView: a candidate list is short and fully
- * replaced on every keystroke, so view recycling buys nothing and costs an adapter's worth of
- * latency on the hottest path in the app.
+ * Horizontal padding that centres a start compound drawable of
+ * [iconPx] in a chip [chipWidthPx] wide: the drawable is anchored at
+ * the left padding edge, so half the slack on each side centres it.
+ * Pure arithmetic so the rule is testable off-device.
  */
+fun iconOnlySidePaddingPx(chipWidthPx: Int, iconPx: Int): Int =
+    ((chipWidthPx - iconPx) / 2).coerceAtLeast(0)
+
 /**
  * A chip with an icon beside (or instead of) its label.
  *
@@ -45,10 +47,19 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
  * on device — the icon in [android.view.View.foreground], drawing the
  * vector directly in onDraw, and drawing a pre-rasterised bitmap in
  * onDraw — so this returns to compound drawables and fixes the
- * centring instead: drawable padding is zero when there is no label
- * (TextView centres icon+padding+text as one group, so the padding
- * was what shoved a lone icon off centre), and a fixed gap when
- * there is a label.
+ * centring instead.
+ *
+ * The off-centre cause: TextView does NOT centre icon+text as a
+ * group. A start compound drawable is drawn anchored at the view's
+ * left padding edge, and only the text layout is centred in the
+ * space remaining after it. With the theme's 12dp padding a lone
+ * 28dp icon in a 72dp chip therefore sat at x=12..40, its centre
+ * 10dp left of the chip's. Zeroing the drawable padding (the
+ * previous attempt) changed nothing for a lone icon, because the
+ * anchor is the view padding. The fix stays with compound
+ * drawables: for an icon-only chip, [onMeasure] sets the horizontal
+ * padding to exactly half the slack, which puts the anchored icon
+ * in the middle. With a label the drawable padding is a fixed gap.
  */
 @SuppressLint("ViewConstructor")
 class IconChipTextView(context: Context) : TextView(context) {
@@ -77,6 +88,21 @@ class IconChipTextView(context: Context) : TextView(context) {
     override fun setText(text: CharSequence?, type: BufferType?) {
         super.setText(text, type)
         refreshIconPadding()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (iconRes == 0 || !text.isNullOrEmpty()) return
+        // Centre the anchored icon (see the class comment): half the
+        // slack as padding on each side. Setting padding requests a
+        // new layout pass, which converges immediately — the measured
+        // width is either exact or the chip's minimum, and neither
+        // moves when the padding becomes half the slack.
+        val iconPx = (iconSizeDp * resources.displayMetrics.density).toInt()
+        val side = iconOnlySidePaddingPx(measuredWidth, iconPx)
+        if (paddingLeft != side || paddingRight != side) {
+            setPadding(side, paddingTop, side, paddingBottom)
+        }
     }
 
     private fun refreshIconPadding() {
@@ -112,6 +138,13 @@ class IconChipTextView(context: Context) : TextView(context) {
     }
 }
 
+/**
+ * Horizontal strip of conversion candidates.
+ *
+ * Built out of plain TextViews rather than a RecyclerView: a candidate list is short and fully
+ * replaced on every keystroke, so view recycling buys nothing and costs an adapter's worth of
+ * latency on the hottest path in the app.
+ */
 @SuppressLint("ViewConstructor")
 class CandidateStripView(context: Context) : FrameLayout(context) {
 
@@ -141,6 +174,11 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             field = value
             for (i in 0 until container.childCount) {
                 applyTheme(container.getChildAt(i) as TextView)
+            }
+            for (i in 0 until rightArea.childCount) {
+                val child = rightArea.getChildAt(i) as? TextView ?: continue
+                applyTheme(child)
+                if (child !== micButton) child.background = toolbarChipBackground()
             }
             applyTheme(micButton)
             applyTheme(menuButton)
@@ -177,25 +215,131 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** Told when the mic button at the strip's right end is tapped. */
+    /** Told when the mic button is tapped. */
     var micListener: (() -> Unit)? = null
 
     /**
-     * Whether the voice item sits on the toolbar. Voice is a toolbar
-     * item like any other, rendered at the strip's right end; dragged
-     * to the menu, the round button goes away and the candidate area
-     * takes its space back.
+     * Items in the strip's independent right-hand area, in order.
+     *
+     * The right end is not voice's fixture: it is an area any toolbar
+     * item can be dragged into, and voice merely starts out there.
+     * Voice in this list renders as the round mic button at its
+     * position in the area (so something else can be rightmost);
+     * every other item renders as an icon chip like the left row's.
+     * Voice in the left row is an ordinary icon chip there, and in
+     * the menu it has no button at all — except while dictating,
+     * when the mic is forced into the right area regardless (see
+     * [setVoiceListening]).
      */
-    var micVisible: Boolean = true
-        set(value) {
-            field = value
-            micButton.visibility = if (value) VISIBLE else GONE
-            val density = resources.displayMetrics.density
-            val menuWidth = (56 * density).toInt()
-            val micWidth = if (value) (64 * density).toInt() else (8 * density).toInt()
-            oneLine.setPadding(menuWidth, 0, micWidth, 0)
-            wrapped.setPadding(menuWidth, 0, micWidth, 0)
+    private var rightActions: List<Action> = emptyList()
+
+    fun setRightActions(actions: List<Action>) {
+        rightActions = actions
+        renderRightArea()
+    }
+
+    /** Width the right area currently reserves, in dp. */
+    private fun rightAreaWidthDp(): Int = when {
+        // Dictating: the mic alone, at the right end, whatever the
+        // stored arrangement is.
+        voiceListeningFlag -> MIC_SLOT_DP
+        else -> rightActions.sumOf {
+            if (it.id == "voice") MIC_SLOT_DP else RIGHT_CHIP_SLOT_DP
         }
+    }
+
+    /**
+     * Rebuilds the right area's chips from [rightActions] (or, while
+     * dictating, just the mic). Rebuilt rather than recycled: this
+     * changes on toolbar edits and voice start/stop, never per
+     * keystroke, and the area holds a handful of chips.
+     */
+    private fun renderRightArea() {
+        rightArea.removeAllViews()
+        if (voiceListeningFlag) {
+            micButton.tag =
+                rightActions.firstOrNull { it.id == "voice" }
+            rightArea.addView(micButton, micLayoutParams())
+        } else {
+            for (action in rightActions) {
+                if (action.id == "voice") {
+                    micButton.tag = action
+                    rightArea.addView(micButton, micLayoutParams())
+                } else {
+                    rightArea.addView(rightChip(action), rightChipLayoutParams())
+                }
+            }
+        }
+        micButton.visibility = VISIBLE
+        applyMicState()
+        updateStripInsets()
+    }
+
+    private fun micLayoutParams(): LinearLayout.LayoutParams {
+        val density = resources.displayMetrics.density
+        return LinearLayout.LayoutParams(
+            (MIC_DIAMETER_DP * density).toInt(),
+            (MIC_DIAMETER_DP * density).toInt(),
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            leftMargin = (6 * density).toInt()
+            rightMargin = (6 * density).toInt()
+        }
+    }
+
+    private fun rightChipLayoutParams(): LinearLayout.LayoutParams {
+        val density = resources.displayMetrics.density
+        // Fixed face height, not MATCH_PARENT: the strip grows to
+        // cover the keyboard when the candidate list expands, and
+        // the right chips must stay chip-sized at its centre rather
+        // than stretching into bars. The collapsed strip is 0.75
+        // key heights (the fixed strip scale) less 8dp margins.
+        val faceHeightDp = (theme.keyHeightDp * 0.75f - 16f).coerceAtLeast(40f)
+        return LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            (faceHeightDp * density).toInt(),
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setMargins(
+                (6 * density).toInt(), (8 * density).toInt(),
+                (6 * density).toInt(), (8 * density).toInt(),
+            )
+        }
+    }
+
+    /** One right-area icon chip, wearing the left row's key face. */
+    private fun rightChip(action: Action): TextView =
+        IconChipTextView(context).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            tag = action
+            contentDescription = action.contentDescription
+            applyTheme(this)
+            iconTint = theme.candidateTextColor
+            iconRes = action.iconRes
+            background = toolbarChipBackground()
+            minWidth = (72 * resources.displayMetrics.density).toInt()
+            installEditDrag(this) { action.id.takeIf { it.isNotEmpty() } }
+            setOnClickListener {
+                vibrate()
+                action.onSelected()
+            }
+        }
+
+    /**
+     * Reserves the menu button's and right area's widths as padding
+     * on the scrolling candidate/action area, so chips never slide
+     * under either fixture, and re-lays the voice label / paste
+     * popup between them.
+     */
+    private fun updateStripInsets() {
+        val density = resources.displayMetrics.density
+        val menuWidth = (MENU_WIDTH_DP * density).toInt()
+        val rightWidth = (rightAreaWidthDp().coerceAtLeast(8) * density).toInt()
+        oneLine.setPadding(menuWidth, 0, rightWidth, 0)
+        wrapped.setPadding(menuWidth, 0, rightWidth, 0)
+        refreshStripLayers()
+    }
 
     /** Told when the menu button at the strip's left end is tapped. */
     var menuListener: (() -> Unit)? = null
@@ -220,8 +364,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * Toolbar row items as (id, centreX in raw screen coordinates), in
-     * display order. Voice is not here; it is the mic button.
+     * Left toolbar row items as (id, centreX in raw screen
+     * coordinates), in display order. Voice is here only when it
+     * lives in the left row, as an ordinary chip.
      */
     fun toolbarRowCenters(): List<Pair<String, Float>> {
         if (!showingActions) return emptyList()
@@ -235,6 +380,39 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             result += action.id to (loc[0] + child.width / 2f)
         }
         return result
+    }
+
+    /**
+     * Right-area items as (id, centreX in raw screen coordinates), in
+     * display order — the mic included, through its tag.
+     */
+    fun rightAreaCenters(): List<Pair<String, Float>> {
+        val result = mutableListOf<Pair<String, Float>>()
+        for (i in 0 until rightArea.childCount) {
+            val child = rightArea.getChildAt(i)
+            val action = child.tag as? Action ?: continue
+            if (action.id.isEmpty()) continue
+            val loc = IntArray(2)
+            child.getLocationOnScreen(loc)
+            result += action.id to (loc[0] + child.width / 2f)
+        }
+        return result
+    }
+
+    /**
+     * Raw screen X where the right area's drop zone starts. With
+     * items in it, the zone is the area itself (plus a little slack
+     * on its left edge, where the ray is aiming at the first chip);
+     * empty, it is the strip's rightmost stretch, so dragging an
+     * item to the far right still lands it in the area.
+     */
+    fun rightZoneLeftScreenX(): Float {
+        val density = resources.displayMetrics.density
+        val bounds = screenBounds()
+        if (rightActions.isEmpty()) return bounds.right - 96f * density
+        val loc = IntArray(2)
+        rightArea.getLocationOnScreen(loc)
+        return loc[0] - 12f * density
     }
 
     /**
@@ -303,6 +481,15 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     /** Told when the voice bar's delete button is tapped (and on repeat). */
     var voiceDeleteListener: (() -> Unit)? = null
 
+    /** Whether dictation is running; drives the forced mic layout. */
+    private var voiceListeningFlag = false
+
+    /** Whether the keyboard is folded to the strip (kept state). */
+    private var voiceMinimizedFlag = false
+
+    /** Partial result / status line text, or null for none. */
+    private var voiceStatusText: String? = null
+
     /**
      * Shows the voice bar controls (waveform, cancel, fold/unfold).
      *
@@ -312,9 +499,13 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      * one: the fold button stays on show after listening ends (and across
      * keyboard close/reopen) until the user expands again, so it is visible
      * whenever [listening] or [minimized]. Waveform and cancel are
-     * listening-only.
+     * listening-only. While [listening], the mic is forced alone into
+     * the right area; the stored arrangement returns when it ends.
      */
     fun setVoiceListening(listening: Boolean, minimized: Boolean) {
+        val wasListening = voiceListeningFlag
+        voiceListeningFlag = listening
+        voiceMinimizedFlag = minimized
         voiceControls.visibility = if (listening || minimized) VISIBLE else GONE
         // Settings + delete at the far left while listening, Gboard
         // style; the menu button gives up its spot to them.
@@ -326,19 +517,25 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         voiceExpandButton.contentDescription =
             if (minimized) "キーボードを展開" else "キーボードを最小化"
         waveformView.setAnimating(listening)
+        // Dictation always uses the familiar layout — mic alone at
+        // the right end — wherever voice normally lives (left row,
+        // menu, or not rightmost in the right area). Ending dictation
+        // restores the stored right area exactly as it was. The voice
+        // bar's other buttons anchor to the right area's width, so
+        // they sit immediately left of whatever is there.
+        if (wasListening != listening) renderRightArea()
         val density = resources.displayMetrics.density
-        (voiceLabel.layoutParams as? LayoutParams)?.let {
-            // Make room for the waveform and the extra buttons on the right:
-            // mic 64, fold pill 124, plus cancel 60 and waveform 52 while
-            // listening.
-            it.rightMargin =
-                ((64 + if (listening) 52 + 60 + 124 else if (minimized) 124 else 0) *
-                    density).toInt()
-            // Settings (56) + delete (64) + gaps on the left while
-            // listening; just the menu button otherwise.
-            it.leftMargin = ((if (listening) 148 else 56) * density).toInt()
-            voiceLabel.layoutParams = it
+        val rightInsetDp = rightAreaWidthDp()
+        (voiceControls.layoutParams as? LayoutParams)?.let {
+            it.rightMargin = (rightInsetDp * density).toInt()
+            voiceControls.layoutParams = it
         }
+        (waveformView.layoutParams as? LayoutParams)?.let {
+            // Right area + cancel (52+8) + fold pill (116+8).
+            it.rightMargin = ((rightInsetDp + 184) * density).toInt()
+            waveformView.layoutParams = it
+        }
+        updateStripInsets()
     }
 
     /**
@@ -385,25 +582,92 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     /**
      * Covers the strip with a status line — the partial recognition result while listening,
      * or a short message afterwards. Null restores the candidates/actions underneath.
+     * A paste popup on show shares the strip with it instead of being
+     * hidden by it; see [refreshStripLayers].
      */
     fun setVoiceStatus(text: String?) {
-        if (text == null) {
-            voiceLabel.visibility = GONE
-            if (pastePopupActive) {
-                pastePopup.visibility = VISIBLE
-                oneLine.visibility = GONE
-                wrapped.visibility = GONE
-            } else {
-                oneLine.visibility = if (expanded) GONE else VISIBLE
-                wrapped.visibility = if (expanded) VISIBLE else GONE
-            }
-        } else {
-            voiceLabel.text = text
-            voiceLabel.visibility = VISIBLE
-            pastePopup.visibility = GONE
-            oneLine.visibility = GONE
-            wrapped.visibility = GONE
+        voiceStatusText = text
+        if (text != null) voiceLabel.text = text
+        refreshStripLayers()
+    }
+
+    /**
+     * Lays out the strip's competing centre layers: the voice status
+     * line and the paste popup.
+     *
+     * Either alone takes the centre between the left fixture (menu
+     * button, or the voice bar's settings/delete) and the right
+     * fixtures (right area, plus the voice bar's waveform/cancel/
+     * fold buttons while dictating). Together — a screenshot taken
+     * mid-dictation is the case that matters — they split the centre:
+     * partial result on the left, popup on the right, popup taking
+     * the larger share. The voice bar's buttons are outside the
+     * centre either way, so they stay tappable, and the popup never
+     * covers them. With neither on show, the candidates/actions
+     * underneath come back.
+     */
+    private fun refreshStripLayers() {
+        val density = resources.displayMetrics.density
+        val popupVisible = pastePopupActive
+        val labelVisible = voiceStatusText != null
+        pastePopup.visibility = if (popupVisible) VISIBLE else GONE
+        voiceLabel.visibility = if (labelVisible) VISIBLE else GONE
+        val centreFree = !popupVisible && !labelVisible
+        oneLine.visibility = if (centreFree && !expanded) VISIBLE else GONE
+        wrapped.visibility = if (centreFree && expanded) VISIBLE else GONE
+        if (!popupVisible && !labelVisible) return
+
+        // Settings (56) + delete (64) + gaps on the left while
+        // listening; just the menu button otherwise.
+        val leftInsetDp = if (voiceListeningFlag) 148 else MENU_WIDTH_DP
+        // Right area, plus waveform (52) + cancel (60) + fold pill
+        // (124) while listening, or just the fold pill while folded.
+        val rightInsetDp = rightAreaWidthDp() + when {
+            voiceListeningFlag -> 236
+            voiceMinimizedFlag -> 124
+            else -> 0
         }
+        val leftInset = (leftInsetDp * density).toInt()
+        val rightInset = (rightInsetDp.coerceAtLeast(8) * density).toInt()
+        val centreWidth = width - leftInset - rightInset
+
+        (voiceLabel.layoutParams as? LayoutParams)?.let { params ->
+            if (popupVisible && labelVisible && centreWidth > 0) {
+                params.width = (centreWidth * 0.42f).toInt().coerceAtLeast(1)
+                params.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                params.leftMargin = leftInset
+                params.rightMargin = 0
+            } else {
+                params.width = LayoutParams.MATCH_PARENT
+                params.gravity = Gravity.CENTER_VERTICAL
+                params.leftMargin = leftInset
+                params.rightMargin = rightInset
+            }
+            voiceLabel.layoutParams = params
+        }
+        (pastePopup.layoutParams as? LayoutParams)?.let { params ->
+            if (popupVisible && labelVisible && centreWidth > 0) {
+                val labelWidth = (centreWidth * 0.42f).toInt()
+                params.width = (centreWidth - labelWidth - (12 * density).toInt())
+                    .coerceAtLeast(1)
+                params.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                params.leftMargin = 0
+                params.rightMargin = rightInset
+            } else {
+                params.width = LayoutParams.WRAP_CONTENT
+                params.gravity = Gravity.CENTER
+                params.leftMargin = leftInset
+                params.rightMargin = rightInset
+            }
+            pastePopup.layoutParams = params
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // The voice-label / popup split is computed from the strip's
+        // width, which is only known once laid out.
+        if (w != oldw) refreshStripLayers()
     }
 
     /**
@@ -439,6 +703,12 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     private var pastePopupActive = false
     private var pastePopupAction: (() -> Unit)? = null
 
+    /** Clipboard mark at a text popup's left, where a preview would sit. */
+    private val pasteIcon = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        visibility = GONE
+    }
+
     /** Preview box at the popup's left: a thumbnail, or the text's head. */
     private val pastePreviewImage = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -464,7 +734,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      */
     private val pastePopup = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        // Centred both ways: beside the voice label the popup gets
+        // an exact width wider than its content.
+        gravity = Gravity.CENTER
         visibility = GONE
         isClickable = true
         setOnClickListener {
@@ -497,22 +769,43 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         }
         pastePreviewImage.background = previewBackground()
         pastePreviewText.background = previewBackground()
+        pasteIcon.setColorFilter(theme.candidateTextColor)
     }
 
     /**
-     * Shows the big paste button over the toolbar. [thumbnail] for an image
-     * clipping, [previewText] (the head of the text) for a text one; either
-     * may be null, in which case the button is label-only.
+     * Shows the big paste button over the toolbar, in the shape the
+     * clipping calls for:
+     *
+     * - screenshot: [thumbnail] preview at the left, label
+     *   「スクリーンショット」 at the right;
+     * - text: clipboard mark ([iconRes]) at the left, the text
+     *   itself ([previewText]) at the right, no label;
+     * - other image: [thumbnail] preview at the left, label
+     *   「貼り付け」 at the right.
+     *
+     * The service picks the combination; this only lays it out. The
+     * popup shows even mid-dictation, sharing the centre with the
+     * partial result (see [refreshStripLayers]).
      */
     fun showPastePopup(
         previewText: String?,
         thumbnail: Bitmap?,
+        label: String,
+        iconRes: Int = 0,
         contentDescription: String,
         onPaste: () -> Unit,
     ) {
         pastePopupActive = true
         pastePopupAction = onPaste
         pastePopup.contentDescription = contentDescription
+        pastePopupLabel.text = label
+        pastePopupLabel.visibility = if (label.isEmpty()) GONE else VISIBLE
+        if (iconRes != 0) {
+            pasteIcon.setImageResource(iconRes)
+            pasteIcon.visibility = VISIBLE
+        } else {
+            pasteIcon.visibility = GONE
+        }
         if (thumbnail != null) {
             pastePreviewImage.setImageBitmap(thumbnail)
             pastePreviewImage.visibility = VISIBLE
@@ -521,27 +814,30 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             pastePreviewText.text = previewText
             pastePreviewText.visibility = VISIBLE
             pastePreviewImage.visibility = GONE
+            // With no label beside it the text is the popup's right
+            // side and gets the width; squeezed beside the voice
+            // label it ellipsises instead of pushing the buttons.
+            (pastePreviewText.layoutParams as? LinearLayout.LayoutParams)?.let {
+                it.width = if (label.isEmpty()) {
+                    (400 * resources.displayMetrics.density).toInt()
+                } else {
+                    (180 * resources.displayMetrics.density).toInt()
+                }
+                pastePreviewText.layoutParams = it
+            }
         } else {
             pastePreviewImage.visibility = GONE
             pastePreviewText.visibility = GONE
         }
-        if (voiceLabel.visibility != VISIBLE) {
-            pastePopup.visibility = VISIBLE
-            oneLine.visibility = GONE
-            wrapped.visibility = GONE
-        }
+        refreshStripLayers()
     }
 
-    /** Takes the paste button down and gives the strip back to the toolbar. */
+    /** Takes the paste button down and gives the strip back. */
     fun hidePastePopup() {
         if (!pastePopupActive) return
         pastePopupActive = false
         pastePopupAction = null
-        pastePopup.visibility = GONE
-        if (voiceLabel.visibility != VISIBLE) {
-            oneLine.visibility = if (expanded) GONE else VISIBLE
-            wrapped.visibility = if (expanded) VISIBLE else GONE
-        }
+        refreshStripLayers()
     }
 
     /** Which chip currently carries the focus highlight, so only the two that change are touched. */
@@ -565,8 +861,6 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         set(value) {
             if (field == value) return
             field = value
-            oneLine.visibility = if (value) GONE else VISIBLE
-            wrapped.visibility = if (value) VISIBLE else GONE
             // Chips live in exactly one of the two containers, so they move across on every toggle.
             val from = if (value) row else grid
             val to = if (value) grid else row
@@ -575,6 +869,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 from.removeViewAt(0)
                 to.addView(chip)
             }
+            refreshStripLayers()
             invalidate()
             expandedListener?.onExpandedChanged(value)
         }
@@ -601,17 +896,22 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     private val container: ViewGroup get() = if (expanded) grid else row
 
     /**
-     * Voice input, pinned to the strip's right end on every layout. The candidate area
-     * scrolls underneath it, so the scroll views carry right padding of the same width.
+     * The round mic button: voice's rendering inside the right area
+     * (and, while dictating, forced there). Sized to sit with the
+     * toolbar chips' key faces — their face is the strip height
+     * minus 16dp of margins, about 58dp, and the voice bar's pills
+     * are 52dp tall — rather than the old 64dp disc that dwarfed
+     * both. See [MIC_DIAMETER_DP].
      */
     private val micButton = IconChipTextView(context).apply {
         gravity = Gravity.CENTER
         isSingleLine = true
         contentDescription = "音声入力"
-        // Self-drawn icon (see IconChipTextView): the foreground drawable
-        // this used to use never appeared on the Quest panel.
+        // Compound-drawable icon (see IconChipTextView): the
+        // foreground drawable this used to use never appeared on the
+        // Quest panel.
         iconRes = R.drawable.ic_mic
-        iconSizeDp = 30f
+        iconSizeDp = 26f
         setOnClickListener { clicked ->
             vibrate()
             micListener?.invoke()
@@ -689,27 +989,29 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     private val waveformView = WaveformView(context).apply { visibility = GONE }
 
+    /** The independent right-hand area; see [setRightActions]. */
+    private val rightArea = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+
     init {
         installEditDrag(micButton) { "voice" }
-        val micWidth = (64 * resources.displayMetrics.density).toInt()
-        val menuWidth = (56 * resources.displayMetrics.density).toInt()
+        // A chip being drag-edited follows the ray below the strip
+        // into the menu; clipping it at the strip's edge would hide
+        // exactly the part that shows where it will land.
+        clipChildren = false
+        clipToPadding = false
+        rightArea.clipChildren = false
+        rightArea.clipToPadding = false
+        val menuWidth = (MENU_WIDTH_DP * resources.displayMetrics.density).toInt()
         // Transparent so the panel behind — colour or the user's background image — shows through.
         addView(oneLine, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wrapped, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        oneLine.setPadding(menuWidth, 0, micWidth, 0)
-        wrapped.setPadding(menuWidth, 0, micWidth, 0)
         addView(
             voiceLabel,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
                 leftMargin = menuWidth
-                rightMargin = micWidth
-            },
-        )
-        addView(
-            micButton,
-            LayoutParams(micWidth, micWidth).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                rightMargin = (8 * resources.displayMetrics.density).toInt()
             },
         )
         addView(
@@ -736,6 +1038,16 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             (12 * popupDensity).toInt(), (6 * popupDensity).toInt(),
         )
         pastePopup.addView(
+            pasteIcon,
+            LinearLayout.LayoutParams(
+                (44 * popupDensity).toInt(), (44 * popupDensity).toInt(),
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                leftMargin = (4 * popupDensity).toInt()
+                rightMargin = (12 * popupDensity).toInt()
+            },
+        )
+        pastePopup.addView(
             pastePreviewImage,
             LinearLayout.LayoutParams(
                 (72 * popupDensity).toInt(), LinearLayout.LayoutParams.MATCH_PARENT,
@@ -759,9 +1071,16 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
                 gravity = Gravity.CENTER
                 leftMargin = menuWidth
-                rightMargin = micWidth
                 topMargin = (6 * popupDensity).toInt()
                 bottomMargin = (6 * popupDensity).toInt()
+            },
+        )
+        // Above the popup: the right area's buttons stay tappable
+        // whatever the centre layers are doing.
+        addView(
+            rightArea,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
             },
         )
         val density = resources.displayMetrics.density
@@ -785,14 +1104,13 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             voiceControls,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                rightMargin = micWidth
             },
         )
         addView(
             waveformView,
             LayoutParams((52 * density).toInt(), LayoutParams.MATCH_PARENT).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                rightMargin = micWidth + (184 * density).toInt()
+                rightMargin = (184 * density).toInt()
             },
         )
         applyTheme(micButton)
@@ -850,7 +1168,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         applyTheme(voiceDeleteButton)
         applyVoiceButtonStyle()
         waveformView.barColor = theme.keyPressedColor
-        applyMicState()
+        // Empty until the service hands over the stored right area;
+        // this also sets the scroll padding and layer margins.
+        renderRightArea()
     }
 
     /**
@@ -893,9 +1213,15 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 (view as? IconChipTextView)?.iconRes = 0
             }
             // ...and their key face and spacing. Candidates stay plain; only
-            // the focused one is highlighted, below.
+            // the focused one is highlighted, below. The padding goes
+            // back to the theme's too: an icon-only chip's padding was
+            // widened to centre its icon (see IconChipTextView).
             view.background = null
             view.minWidth = 0
+            val chipPadding = (12 * resources.displayMetrics.density).toInt()
+            if (view.paddingLeft != chipPadding || view.paddingRight != chipPadding) {
+                view.setPadding(chipPadding, chipPadding / 2, chipPadding, chipPadding / 2)
+            }
             (view.layoutParams as? LinearLayout.LayoutParams)?.let {
                 it.setMargins(0, 0, 0, 0)
                 view.layoutParams = it
@@ -943,9 +1269,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             if (view.text != action.label) view.text = action.label
             if (view.getTag(R.id.chip_icon) != action.iconRes) {
                 view.setTag(R.id.chip_icon, action.iconRes)
-                // Self-drawn, centred in the key face (see
-                // IconChipTextView for why neither compound drawables
-                // nor the view foreground can do this on Quest).
+                // Compound-drawable icon, centred in the key face by
+                // IconChipTextView's padding adjustment.
                 (view as? IconChipTextView)?.apply {
                     iconTint = theme.candidateTextColor
                     iconRes = action.iconRes
@@ -1055,6 +1380,26 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     }
 
     fun clear() = setCandidates(emptyList(), -1)
+
+    companion object {
+        /** Menu button width; the candidate area pads past it. */
+        const val MENU_WIDTH_DP = 56
+
+        /**
+         * Mic disc diameter. The toolbar chips' key face is about
+         * 58dp tall (strip height less margins) and the voice bar's
+         * pills are 52dp; the disc matches the pills so the right
+         * end reads as one row of buttons. It was 64dp and dwarfed
+         * the chips beside it.
+         */
+        const val MIC_DIAMETER_DP = 52
+
+        /** Mic disc plus its 6dp margins: the slot it reserves. */
+        const val MIC_SLOT_DP = MIC_DIAMETER_DP + 12
+
+        /** Right-area chip (72dp face + 6dp margins) slot width. */
+        const val RIGHT_CHIP_SLOT_DP = 84
+    }
 }
 
 /**

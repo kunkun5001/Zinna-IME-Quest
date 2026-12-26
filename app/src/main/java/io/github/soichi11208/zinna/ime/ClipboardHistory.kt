@@ -30,7 +30,19 @@ class ClipboardHistory(private val limit: Int = LIMIT) {
 
     sealed interface Entry {
         data class Text(val text: String) : Entry
-        data class Image(val uri: Uri, val mimeType: String) : Entry
+
+        /**
+         * An image clipping. [isScreenshot] marks one the screenshot
+         * watcher (or the clipboard panel's screenshot row) produced,
+         * as opposed to an image that arrived via the clipboard: the
+         * paste popup labels the two differently, and a clipboard URI
+         * alone does not say which it is.
+         */
+        data class Image(
+            val uri: Uri,
+            val mimeType: String,
+            val isScreenshot: Boolean = false,
+        ) : Entry
     }
 
     /** Unpinned history, most recent first; the only part [limit] applies to. */

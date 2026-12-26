@@ -254,10 +254,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         // An EXACTLY height is the window's total-height cap squeezing the
         // key area (tall candidate strip, input preview): rows share what
         // is left instead of the keyboard sinking past the window's edge.
-        val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
-            MeasureSpec.getSize(heightMeasureSpec)
-        } else {
-            natural
+        // AT_MOST binds the same way from above — a five-row plane's
+        // natural height must not exceed what the window offered.
+        val height = when (MeasureSpec.getMode(heightMeasureSpec)) {
+            MeasureSpec.EXACTLY -> MeasureSpec.getSize(heightMeasureSpec)
+            MeasureSpec.AT_MOST -> minOf(natural, MeasureSpec.getSize(heightMeasureSpec))
+            else -> natural
         }
         setMeasuredDimension(width, height)
     }

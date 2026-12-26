@@ -22,6 +22,33 @@ class KeyboardAlignmentTest {
     }
 
     @Test
+    fun totalHeightCapIsFourRowsRegardlessOfPlane() {
+        // Key height 99, strip 0.75 keys: cap is strip + 4 rows.
+        // A five-row plane shares this budget instead of raising it
+        // by a key height — the raised cap was the sinking keyboard
+        // after a rebuild on the qwerty + number-row plane.
+        assertEquals(470, totalHeightCapPx(99f, 0.75f))
+        assertEquals(4, BASE_KEY_ROWS)
+    }
+
+    @Test
+    fun windowOfferedHeightBindsBody() {
+        // Cap 470, but the window only offered 400: preview 54 +
+        // strip 74 leave 272 for the body, not the cap's 342.
+        assertEquals(272, windowBodyHeight(396, 74, 54, 470, 400))
+        // Offered more than the cap: the cap binds as before.
+        assertEquals(342, windowBodyHeight(396, 74, 54, 470, 900))
+        // Unspecified offer: cap alone.
+        assertEquals(
+            342, windowBodyHeight(396, 74, 54, 470, Int.MAX_VALUE),
+        )
+        // No cap, small offer: the offer binds.
+        assertEquals(272, windowBodyHeight(396, 74, 54, 0, 400))
+        // Offer smaller than preview + strip: body floors at zero.
+        assertEquals(0, windowBodyHeight(396, 74, 54, 470, 100))
+    }
+
+    @Test
     fun leftCentreRight() {
         assertEquals(0, alignedChildLeft(1000, 750, KeyboardAlignment.LEFT))
         assertEquals(125, alignedChildLeft(1000, 750, KeyboardAlignment.CENTER))

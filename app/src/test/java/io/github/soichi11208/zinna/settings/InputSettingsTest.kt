@@ -32,6 +32,48 @@ class InputSettingsTest {
     }
 
     @Test
+    fun toolbarListsMigration() {
+        // Fresh install: defaults, voice in the right area.
+        assertEquals(
+            ImeSettings.DEFAULT_TOOLBAR_ITEMS to
+                ImeSettings.DEFAULT_TOOLBAR_RIGHT_ITEMS,
+            ImeSettings.migrateToolbarLists(null, voiceMigrated = false),
+        )
+        // Saved list with voice: voice moves right, the rest keep
+        // their order on the left wherever voice sat.
+        assertEquals(
+            listOf("clipboard", "settings") to listOf("voice"),
+            ImeSettings.migrateToolbarLists(
+                listOf("clipboard", "voice", "settings"),
+                voiceMigrated = true,
+            ),
+        )
+        // Saved list without voice, already migrated: the user had
+        // dragged voice into the menu, so the right area is empty.
+        assertEquals(
+            listOf("clipboard", "undo") to emptyList<String>(),
+            ImeSettings.migrateToolbarLists(
+                listOf("clipboard", "undo"),
+                voiceMigrated = true,
+            ),
+        )
+        // Saved list without voice, never migrated: voice was still
+        // the fixed right-end fixture, so it lands in the right area.
+        assertEquals(
+            listOf("clipboard", "undo") to listOf("voice"),
+            ImeSettings.migrateToolbarLists(
+                listOf("clipboard", "undo"),
+                voiceMigrated = false,
+            ),
+        )
+        // Empty saved list (everything dragged to the menu) stays empty.
+        assertEquals(
+            emptyList<String>() to emptyList<String>(),
+            ImeSettings.migrateToolbarLists(emptyList(), voiceMigrated = true),
+        )
+    }
+
+    @Test
     fun spaceBehaviorFallback() {
         assertEquals(SpaceKeyBehavior.CONVERT, SpaceKeyBehavior.of(null))
         assertEquals(SpaceKeyBehavior.CONVERT, SpaceKeyBehavior.of("NONSENSE"))

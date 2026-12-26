@@ -755,7 +755,7 @@ class ZinnaImeService : InputMethodService() {
                 this@ZinnaImeService.theme.labelSizeSp + 2f,
             )
             gravity = Gravity.CENTER_VERTICAL
-            singleLine = true
+            setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.START
             setPadding(dp(16), 0, dp(16), 0)
             background = GradientDrawable().apply {

@@ -99,9 +99,9 @@ class FlickKeyboardView @JvmOverloads constructor(
     /**
      * Fraction of this view's (the window's) width each key row occupies.
      *
-     * The view spans the whole IME window so rows can be placed
-     * independently ([rowAlignments]); the row content itself keeps the
-     * panel's placement width, so key sizes do not change when a row moves.
+     * The view spans the whole IME window; the row content keeps the
+     * panel's placement width and sits at the panel's alignment
+     * ([rowAlignment]), so keys line up under the candidate strip.
      */
     var rowContentFraction: Float = 1f
         set(value) {
@@ -110,16 +110,8 @@ class FlickKeyboardView @JvmOverloads constructor(
             invalidate()
         }
 
-    /** Per-row placement, by row index from the top. Missing rows follow. */
-    var rowAlignments: List<RowAlignment> = emptyList()
-        set(value) {
-            field = value
-            refreshPlacement()
-            invalidate()
-        }
-
-    /** Where [RowAlignment.FOLLOW] rows sit: the panel's own alignment. */
-    var defaultRowAlignment: KeyboardAlignment = KeyboardAlignment.CENTER
+    /** Where the key rows sit: the panel's own alignment. */
+    var rowAlignment: KeyboardAlignment = KeyboardAlignment.CENTER
         set(value) {
             field = value
             refreshPlacement()
@@ -391,12 +383,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         val placed = mutableListOf<PlacedKey>()
         val contentWidth = width * rowContentFraction.coerceIn(0f, 1f)
         var y = 0f
-        for ((rowIndex, row) in current.rows.withIndex()) {
+        for (row in current.rows) {
             val rowHeight = height * (row.weight / totalRowWeight)
             val rowWeight = row.totalWeight
-            val alignment = (rowAlignments.getOrNull(rowIndex) ?: RowAlignment.FOLLOW)
-                .resolve(defaultRowAlignment)
-            var x = rowContentLeft(width.toInt(), rowContentFraction, alignment) +
+            var x = rowContentLeft(width.toInt(), rowContentFraction, rowAlignment) +
                 contentWidth * (row.padStart / rowWeight)
             for (key in row.keys) {
                 val keyWidth = contentWidth * (key.weight / rowWeight)
@@ -584,19 +574,22 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     /**
-     * Toggle press preview: the key's whole cycle in a row above
-     * the key, current position lit. Without it a repeated press
-     * gave no sign which character the cycle had reached until
-     * after release — the flick guide never spoke for toggle.
+     * Toggle press preview: the key's whole cycle in a small row
+     * above the key, current position lit. Without it a repeated
+     * press gave no sign which character the cycle had reached
+     * until after release — the flick guide never spoke for
+     * toggle. Sized in fixed dp, NOT from the key: 12-key keys
+     * are huge on Quest, and key-proportional cells made the
+     * five-cell strip swallow the panel.
      */
     private fun drawTogglePreview(canvas: Canvas, touch: Touch, radius: Float) {
         val labels = toggleCycleLabels(touch.key.spec)
         if (labels.isEmpty()) return
         val density = resources.displayMetrics.density
         val bounds = touch.key.bounds
-        val cellW = max(bounds.width() * 0.62f, 44f * density)
+        val cellW = TOGGLE_PREVIEW_CELL_DP * density
         val w = cellW * labels.size
-        val h = bounds.height() * 0.92f
+        val h = TOGGLE_PREVIEW_HEIGHT_DP * density
         previewRect.set(
             bounds.centerX() - w / 2f, bounds.top - h - 6f * density,
             bounds.centerX() + w / 2f, bounds.top - 6f * density,
@@ -604,6 +597,13 @@ class FlickKeyboardView @JvmOverloads constructor(
         clampIntoView(previewRect)
         guideBackgroundPaint.alpha = 255
         canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
+        // The label-size setting can reach 200%; the compact
+        // strip caps its glyphs so they stay inside their cells.
+        val savedSize = guideLabelPaint.textSize
+        guideLabelPaint.textSize = minOf(
+            savedSize,
+            TOGGLE_PREVIEW_TEXT_SP * resources.displayMetrics.scaledDensity,
+        )
         val current = touch.toggleIndex.coerceIn(0, labels.lastIndex)
         for ((index, label) in labels.withIndex()) {
             val cellLeft = previewRect.left + cellW * index
@@ -626,6 +626,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
             canvas.drawText(label, cellLeft + cellW / 2f, baseline, guideLabelPaint)
         }
+        guideLabelPaint.textSize = savedSize
     }
 
     /** One enlarged label in a bubble above [bounds]. */
@@ -1174,5 +1175,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         private const val OVERLAY_ALPHA = 70f
         private const val RING_ALPHA = 190f
         private const val RING_WIDTH_DP = 2.5f
+
+        /** Compact toggle-cycle preview strip, fixed dp (see drawTogglePreview). */
+        private const val TOGGLE_PREVIEW_CELL_DP = 34f
+        private const val TOGGLE_PREVIEW_HEIGHT_DP = 42f
+        private const val TOGGLE_PREVIEW_TEXT_SP = 19f
     }
 }

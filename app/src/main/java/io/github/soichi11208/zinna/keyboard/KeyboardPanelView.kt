@@ -223,36 +223,6 @@ class CenteredWidthLayout(
     }
 }
 
-/**
- * Where one key row sits inside the IME window, independently of where the
- * panel (candidate strip and background) sits.
- *
- * [FOLLOW] keeps the row under the panel, which is the long-standing look.
- * LEFT/CENTER/RIGHT move just that row: parked to a side, a
- * row is narrower than the window, so it has somewhere to go, and rows can
- * stagger instead of marching in one block. At 100% width every choice
- * lands in the same place, harmlessly.
- */
-enum class RowAlignment {
-    FOLLOW,
-    LEFT,
-    CENTER,
-    RIGHT;
-
-    /** The concrete side, resolving [FOLLOW] against the panel's alignment. */
-    fun resolve(overall: KeyboardAlignment): KeyboardAlignment = when (this) {
-        FOLLOW -> overall
-        LEFT -> KeyboardAlignment.LEFT
-        CENTER -> KeyboardAlignment.CENTER
-        RIGHT -> KeyboardAlignment.RIGHT
-    }
-
-    companion object {
-        fun of(name: String?): RowAlignment =
-            entries.firstOrNull { it.name == name } ?: FOLLOW
-    }
-}
-
 /** What fills the spare column beside a side-parked panel. */
 enum class SpareSpaceMode {
     /** Nothing; the margins stay transparent, as before. */
@@ -271,9 +241,9 @@ enum class SpareSpaceMode {
 }
 
 /**
- * Left edge of a key row [contentFraction] of the window wide, aligned to
- * [alignment]. Pure arithmetic, like [alignedChildLeft], so row placement
- * is testable without a view.
+ * Left edge of the key rows, [contentFraction] of the window wide, aligned
+ * to the panel's [alignment]. Pure arithmetic, like [alignedChildLeft], so
+ * row placement is testable without a view.
  */
 fun rowContentLeft(
     containerWidth: Int,
@@ -433,12 +403,12 @@ fun windowBodyHeight(
 /**
  * The whole IME window: panel background and candidate strip at
  * [widthFraction] of the window aligned to [alignment], the key rows
- * spanning the full window width (each row places itself inside that span,
- * see [RowAlignment]), an optional side panel in the spare column, and the
- * full-panel overlay over the key area.
+ * spanning the full window width (placing themselves at the panel's
+ * alignment inside that span), an optional side panel in the spare
+ * column, and the full-panel overlay over the key area.
  *
- * This replaces the old single centred column because rows and the spare
- * column need the window's full width to move in, while the strip and the
+ * This replaces the old single centred column because the rows and the
+ * spare column need the window's full width, while the strip and the
  * background keep the panel's width and side. The margins stay transparent
  * and swallow taps, as they did before.
  */

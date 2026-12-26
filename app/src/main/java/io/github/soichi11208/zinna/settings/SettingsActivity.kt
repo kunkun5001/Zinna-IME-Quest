@@ -74,7 +74,6 @@ import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
-import io.github.soichi11208.zinna.keyboard.RowAlignment
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
@@ -763,7 +762,6 @@ private fun InputJapaneseCard() {
     var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
     var placement by remember { mutableStateOf(settings.keyboardPlacement) }
     var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
-    var rowAlignments by remember { mutableStateOf(settings.rowAlignments) }
     var learning by remember { mutableStateOf(settings.learningEnabled) }
     var confirmClearLearning by remember { mutableStateOf(false) }
 
@@ -1010,31 +1008,6 @@ private fun InputJapaneseCard() {
                     ),
                     selected = spareMode,
                     onSelect = { spareMode = it; settings.spareSpaceMode = it },
-                )
-            }
-
-            Text("行ごとの寄せ", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "キー行だけを個別に寄せます。候補バーと背景は上の「配置」" +
-                    "のままです。「全体」はパネルに合わせます。行は表示順で数えるので、" +
-                    "数字行がONのときは数字行が1行目です",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            for (rowIndex in 0 until ImeSettings.MAX_ROW_ALIGNMENTS) {
-                Text("${rowIndex + 1}行目", style = MaterialTheme.typography.bodyMedium)
-                CompactChoiceRow(
-                    options = listOf(
-                        RowAlignment.FOLLOW to "全体",
-                        RowAlignment.LEFT to "左",
-                        RowAlignment.CENTER to "中央",
-                        RowAlignment.RIGHT to "右",
-                    ),
-                    selected = rowAlignments[rowIndex],
-                    onSelect = { choice ->
-                        rowAlignments = rowAlignments.toMutableList()
-                            .also { it[rowIndex] = choice }
-                        settings.rowAlignments = rowAlignments
-                    },
                 )
             }
 

@@ -827,9 +827,6 @@ class ZinnaImeService : InputMethodService() {
                 cornerRadius = dp(12).toFloat()
                 setColor(this@ZinnaImeService.theme.candidateBackgroundColor)
             }
-            // A hint, not text: the field itself is the input field,
-            // caret and all, even before anything is typed.
-            hint = INPUT_PREVIEW_PLACEHOLDER
             visibility = if (settings.showInputPreview) View.VISIBLE else View.GONE
         }
         inputPreviewView = preview
@@ -865,11 +862,10 @@ class ZinnaImeService : InputMethodService() {
             labelScale = settings.keyLabelFontScale
             repeatIntervalMs = settings.repeatIntervalMs.toLong()
             hapticStrength = settings.hapticStrength
-            // Rows keep the panel's width but place themselves in the window:
-            // FOLLOW rows sit under the strip, the rest stagger on their own.
+            // Rows keep the panel's width and sit at its alignment,
+            // under the strip.
             rowContentFraction = settings.keyboardPlacement.widthFraction
-            rowAlignments = settings.rowAlignments
-            defaultRowAlignment = settings.keyboardPlacement.alignment
+            rowAlignment = settings.keyboardPlacement.alignment
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
         }
 
@@ -3217,7 +3213,6 @@ class ZinnaImeService : InputMethodService() {
          * this, so a short window is enough and keeps the round trip small.
          */
         private const val PRECEDING_TEXT_CHARS = 64
-        private const val INPUT_PREVIEW_PLACEHOLDER = "入力中の文字列がここに出ます"
         private const val INPUT_PREVIEW_CHARS = 500
         private const val INPUT_PREVIEW_AFTER_CHARS = 200
 

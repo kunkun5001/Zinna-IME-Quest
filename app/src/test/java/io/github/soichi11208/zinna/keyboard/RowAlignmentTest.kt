@@ -1,28 +1,10 @@
 package io.github.soichi11208.zinna.keyboard
 
-import io.github.soichi11208.zinna.settings.ImeSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-class RowAlignmentTest {
-
-    @Test
-    fun followResolvesToOverall() {
-        assertEquals(
-            KeyboardAlignment.LEFT,
-            RowAlignment.FOLLOW.resolve(KeyboardAlignment.LEFT),
-        )
-        assertEquals(
-            KeyboardAlignment.RIGHT,
-            RowAlignment.FOLLOW.resolve(KeyboardAlignment.RIGHT),
-        )
-        assertEquals(
-            KeyboardAlignment.CENTER,
-            RowAlignment.LEFT.resolve(KeyboardAlignment.RIGHT)
-                .let { RowAlignment.CENTER.resolve(it) },
-        )
-    }
+class RowPlacementTest {
 
     @Test
     fun rowLeftFollowsFractionAndAlignment() {
@@ -58,29 +40,8 @@ class RowAlignmentTest {
 
     @Test
     fun storedValuesFallBack() {
-        assertEquals(RowAlignment.LEFT, RowAlignment.of("LEFT"))
-        assertEquals(RowAlignment.FOLLOW, RowAlignment.of(null))
-        assertEquals(RowAlignment.FOLLOW, RowAlignment.of("NONSENSE"))
         assertEquals(SpareSpaceMode.CURSOR_PAD, SpareSpaceMode.of("CURSOR_PAD"))
         assertEquals(SpareSpaceMode.NONE, SpareSpaceMode.of(null))
         assertEquals(SpareSpaceMode.NONE, SpareSpaceMode.of("NONSENSE"))
-    }
-
-    @Test
-    fun rowAlignmentsRoundTrip() {
-        val rows = listOf(RowAlignment.LEFT, RowAlignment.RIGHT)
-        val decoded = ImeSettings.decodeRowAlignments(ImeSettings.encodeRowAlignments(rows))
-        assertEquals(ImeSettings.MAX_ROW_ALIGNMENTS, decoded.size)
-        assertEquals(RowAlignment.LEFT, decoded[0])
-        assertEquals(RowAlignment.RIGHT, decoded[1])
-        assertEquals(RowAlignment.FOLLOW, decoded[2])
-        assertEquals(
-            List(ImeSettings.MAX_ROW_ALIGNMENTS) { RowAlignment.FOLLOW },
-            ImeSettings.decodeRowAlignments(null),
-        )
-        assertEquals(
-            RowAlignment.FOLLOW,
-            ImeSettings.decodeRowAlignments("LEFT,BOGUS")[1],
-        )
     }
 }

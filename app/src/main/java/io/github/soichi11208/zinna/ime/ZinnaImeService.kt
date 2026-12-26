@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.inputmethodservice.InputMethodService
 import android.os.Bundle
 import android.os.Handler
@@ -39,9 +40,11 @@ import io.github.soichi11208.zinna.keyboard.KeySpec
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
+import io.github.soichi11208.zinna.keyboard.resolvePlaneLayout
 import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.settings.SettingsActivity
+import io.github.soichi11208.zinna.settings.SpaceKeyBehavior
 import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
@@ -332,7 +335,7 @@ class ZinnaImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val loaded = repository.loadLayout(settings.keyboardStyle.defaultLayoutId)
+        val loaded = repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
             ?: repository.loadLayout(LayoutRepository.DEFAULT_LAYOUT_ID)
         if (loaded == null) Log.e(TAG, "default layout missing from assets")
         layout = loaded
@@ -371,6 +374,7 @@ class ZinnaImeService : InputMethodService() {
 
         val candidates = CandidateStripView(this).apply {
             theme = this@ZinnaImeService.theme
+            hapticStrength = settings.hapticStrength
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
             // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
@@ -386,7 +390,8 @@ class ZinnaImeService : InputMethodService() {
         }
         // A full key-height strip: on a Quest panel the candidates are read at arm's length
         // through a ray, and the old 0.8 factor made them the smallest text on the keyboard.
-        val stripHeight = (theme.keyHeightDp * resources.displayMetrics.density).toInt()
+        val stripHeight = (theme.keyHeightDp * settings.candidateStripHeightScale *
+            resources.displayMetrics.density).toInt()
         collapsedStripHeight = stripHeight
 
         val keyboard = FlickKeyboardView(this).apply {
@@ -395,6 +400,10 @@ class ZinnaImeService : InputMethodService() {
             guideOverflowTop = stripHeight.toFloat()
             guideStyle = guideStyleFor(loaded)
             flickEnabled = settings.inputMode.usesFlick
+            flickThresholdDp = settings.flickThresholdDp
+            longPressMs = settings.longPressMs.toLong()
+            repeatIntervalMs = settings.repeatIntervalMs.toLong()
+            hapticStrength = settings.hapticStrength
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
         }
 
@@ -414,6 +423,7 @@ class ZinnaImeService : InputMethodService() {
         stripContent = StripContent.IDLE_ACTIONS
         keyboardView = keyboard
         builtFromRevision = settings.revision
+        session.learningEnabled = settings.learningEnabled
         loaded?.let { session.applyInputStyle(effectiveInputStyle(it.inputStyle)) }
         // The panel sits centred at a fraction of the window width rather than stretched
         // across it. The candidate strip is inside the panel, so the voice-minimised bar
@@ -529,6 +539,12 @@ class ZinnaImeService : InputMethodService() {
     private fun onKeyOutput(output: KeyOutput, key: KeySpec, direction: FlickDirection) {
         // Typing takes over from dictation; the two must not write into the editor at once.
         if (voiceListening) cancelVoiceInput()
+        if (settings.keySoundEnabled) {
+            val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audio?.playSoundEffect(
+                AudioManager.FX_KEYPRESS_STANDARD, settings.keySoundVolume
+            )
+        }
         // Character keys restart the settle timer below; everything else cancels it, because
         // the action itself already ends (or moves past) any pending toggle cycle.
         if (output.action !is KeyAction.Input && output.action !is KeyAction.ModifyChar) {
@@ -537,9 +553,10 @@ class ZinnaImeService : InputMethodService() {
         when (val action = output.action) {
             is KeyAction.Input -> {
                 refreshClientContext()
-                endTogglingIfRepeat(action.text)
-                render(session.sendText(action.text))
-                lastTableKey = action.text
+                val text = autoCapitalized(action.text)
+                endTogglingIfRepeat(text)
+                render(session.sendText(text))
+                lastTableKey = text
                 restartToggleConfirmTimer()
             }
 
@@ -563,9 +580,11 @@ class ZinnaImeService : InputMethodService() {
             // With something composing, this converts; with nothing to convert it behaves as
             // Enter. Inserting a space there would be the desktop behaviour and is not what a
             // 確定 key on a phone should do.
-            is KeyAction.Convert ->
-                if (isComposing) render(session.sendSpecialKey(KeyEvent.SpecialKey.SPACE))
-                else handleEnter()
+            is KeyAction.Convert -> when {
+                settings.spaceKeyBehavior == SpaceKeyBehavior.SPACE -> handleSpace()
+                isComposing -> render(session.sendSpecialKey(KeyEvent.SpecialKey.SPACE))
+                else -> handleEnter()
+            }
 
             is KeyAction.Enter -> handleEnter()
 
@@ -668,6 +687,21 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
+     * Uppercases a single ascii letter at a sentence start, when enabled.
+     *
+     * Only on the qwerty ascii plane and only with nothing composing: mid-composition
+     * the preceding text is mozc's, not the editor's, and kana planes must never see
+     * uppercase table keys.
+     */
+    private fun autoCapitalized(text: String): String {
+        if (!settings.autoCapitalize || isComposing) return text
+        if (layout?.inputStyle != InputStyle.QWERTY_HALFWIDTH_ASCII) return text
+        if (text.length != 1 || text[0] !in 'a'..'z') return text
+        val before = currentInputConnection?.getTextBeforeCursor(PRECEDING_TEXT_CHARS, 0)
+        return if (shouldAutoCapitalize(before?.toString())) text.uppercase() else text
+    }
+
+    /**
      * Symbols finalise whatever is composing and then go straight into the editor.
      *
      * They are not conversion input — nobody wants "あ(" offered as a candidate — and committing
@@ -685,6 +719,13 @@ class ZinnaImeService : InputMethodService() {
      * insert. Rendering that response alone would silently swallow the keystroke.
      */
     private fun handleSpace() {
+        if (settings.spaceKeyBehavior == SpaceKeyBehavior.SPACE) {
+            if (isComposing) render(session.submit())
+            val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }
+                ?.fullWidthSpace ?: false
+            currentInputConnection?.commitText(if (fullWidth) FULL_WIDTH_SPACE else " ", 1)
+            return
+        }
         val state = session.sendSpecialKey(KeyEvent.SpecialKey.SPACE)
         if (state == null || !state.consumed) {
             val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }?.fullWidthSpace ?: false
@@ -810,7 +851,9 @@ class ZinnaImeService : InputMethodService() {
     private fun switchLayout(layoutId: String) {
         // The layouts point inside their own family; the user's style decides which family the
         // kana and alphabet planes actually come from, so every switch goes through it.
-        val resolved = settings.keyboardStyle.resolve(layoutId)
+        val resolved = resolvePlaneLayout(
+            layoutId, settings.kanaPlaneLayout, settings.asciiPlaneLayout
+        )
         val next = repository.loadLayout(resolved)
         if (next == null) {
             Log.w(TAG, "layout $resolved not found; staying on ${layout?.id}")

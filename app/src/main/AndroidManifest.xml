@@ -10,6 +10,8 @@
       product, not just the manifest.
     -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Key vibration strength. A normal permission, granted at install. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!--
       allowBackup is off deliberately. The profile directory holds mozc's conversion-learning

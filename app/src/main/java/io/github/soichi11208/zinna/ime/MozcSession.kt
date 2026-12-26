@@ -61,6 +61,16 @@ class MozcSession(context: Context) {
 
     private var currentStyle: InputStyle? = null
 
+    /** Mirrors the learning setting; applied to mozc's config on the next style/config push. */
+    var learningEnabled: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            val engine = engine ?: return
+            val style = currentStyle ?: return
+            applyConfig(engine, style)
+        }
+
     /**
      * What the editor looks like around the cursor, handed to mozc with every key.
      *
@@ -166,6 +176,14 @@ class MozcSession(context: Context) {
                             if (style.fullWidthSpace) Config.FundamentalCharacterForm.FUNDAMENTAL_FULL_WIDTH
                             else Config.FundamentalCharacterForm.FUNDAMENTAL_HALF_WIDTH
                         )
+                        .setHistoryLearningLevel(
+                            if (learningEnabled) {
+                                Config.HistoryLearningLevel.DEFAULT_HISTORY
+                            } else {
+                                Config.HistoryLearningLevel.NO_HISTORY
+                            }
+                        )
+                        .setUseHistorySuggest(learningEnabled)
                         .setUseTypingCorrection(true)
                         .setUseKanaModifierInsensitiveConversion(true)
                 )

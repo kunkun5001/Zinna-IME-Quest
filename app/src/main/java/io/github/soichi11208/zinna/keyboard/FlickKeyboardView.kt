@@ -6,6 +6,10 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Handler
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.os.Build
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -68,6 +72,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     private enum class ShiftState { OFF, ONCE, LOCKED }
 
     private var shift = ShiftState.OFF
+    private var lastShiftTapMs = 0L
 
     var layout: KeyboardLayout? = null
         set(value) {
@@ -93,6 +98,34 @@ class FlickKeyboardView @JvmOverloads constructor(
      * a slider onto it.
      */
     var flickThresholdDp: Float = DEFAULT_FLICK_THRESHOLD_DP
+
+    /** Hold time before a long-press fires: settings key, and repeat start. */
+    var longPressMs: Long = LONG_PRESS_MS
+
+    /** Gap between held-key repeats. */
+    var repeatIntervalMs: Long = REPEAT_INTERVAL_MS
+
+    /**
+     * Vibration strength 0-100 on key press; 0 is off. Still gated by the theme's
+     * hapticFeedback flag, so a theme that says no vibration wins.
+     */
+    var hapticStrength: Int = 50
+
+    private fun vibrate(long: Boolean = false) {
+        if (!theme.hapticFeedback || hapticStrength <= 0) return
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                ?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        val duration = if (long) 40L else 15L
+        val amplitude = (hapticStrength * 255 / 100).coerceIn(1, 255)
+        runCatching {
+            vibrator.vibrate(VibrationEffect.createOneShot(duration, amplitude))
+        }
+    }
 
     /**
      * Pixels above this view that the flick guide may draw into — in practice the height of the
@@ -392,7 +425,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
         val touch = Touch(key, x, y)
         activeTouches[pointerId] = touch
-        if (theme.hapticFeedback) performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        vibrate()
 
         if (key.spec.center.action is KeyAction.SwitchLayout) {
             scheduleSettingsLongPress(touch)
@@ -451,11 +484,17 @@ class FlickKeyboardView @JvmOverloads constructor(
         if (output.action is KeyAction.Shift) {
             // Tap cycles off → once → locked, the way every phone keyboard does it. Consumed here:
             // the service has nothing to do with it and never sees the key.
+            // One tap arms a single capital; a second tap quickly after locks caps,
+            // the Gboard gesture. A slow second tap just disarms.
+            val now = android.os.SystemClock.uptimeMillis()
             shift = when (shift) {
                 ShiftState.OFF -> ShiftState.ONCE
-                ShiftState.ONCE -> ShiftState.LOCKED
+                ShiftState.ONCE ->
+                    if (now - lastShiftTapMs <= SHIFT_DOUBLE_TAP_MS) ShiftState.LOCKED
+                    else ShiftState.OFF
                 ShiftState.LOCKED -> ShiftState.OFF
             }
+            lastShiftTapMs = now
             invalidate()
             return
         }
@@ -511,14 +550,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         val runnable = object : Runnable {
             override fun run() {
                 listener?.onKeyOutput(key.center, key, FlickDirection.CENTER)
-                if (theme.hapticFeedback) {
-                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                }
-                handler.postDelayed(this, REPEAT_INTERVAL_MS)
+                vibrate()
+                handler.postDelayed(this, repeatIntervalMs)
             }
         }
         repeatRunnable = runnable
-        handler.postDelayed(runnable, REPEAT_DELAY_MS)
+        handler.postDelayed(runnable, longPressMs)
     }
 
     private fun cancelRepeat() {
@@ -538,9 +575,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             if (touch.direction != FlickDirection.CENTER) return@Runnable
             if (!activeTouches.values.contains(touch)) return@Runnable
             touch.firedOnPress = true
-            if (theme.hapticFeedback) {
-                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            }
+            vibrate(long = true)
             listener?.onKeyOutput(
                 KeyOutput(label = "設定", action = KeyAction.OpenSettings),
                 touch.key.spec,
@@ -549,7 +584,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             invalidate()
         }
         longPressRunnable = runnable
-        handler.postDelayed(runnable, LONG_PRESS_MS)
+        handler.postDelayed(runnable, longPressMs)
     }
 
     private fun cancelLongPressTimer() {
@@ -584,5 +619,6 @@ class FlickKeyboardView @JvmOverloads constructor(
          * more expensive.
          */
         private const val REPEAT_INTERVAL_MS = 70L
+        private const val SHIFT_DOUBLE_TAP_MS = 350L
     }
 }

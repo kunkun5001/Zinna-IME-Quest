@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
+import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import java.io.File
 
 /**
@@ -185,6 +186,121 @@ class ImeSettings(context: Context) {
         }
 
     /**
+     * Layout family for the かな plane and the 英数 plane, chosen independently.
+     *
+     * Migrates from the old single [keyboardStyle] when the per-plane keys are absent:
+     * FLICK meant twelve-key everywhere, QWERTY qwerty everywhere, MIXED kana twelve-key
+     * with ascii qwerty. Writing also updates the legacy key when the combination has an
+     * equivalent, so downgrading keeps the closest behaviour.
+     */
+    var kanaPlaneLayout: PlaneLayout
+        get() = PlaneLayout.of(prefs.getString(KEY_KANA_PLANE, null), keyboardStyle.kanaPlane)
+        set(value) = setPlaneLayouts(value, asciiPlaneLayout)
+
+    var asciiPlaneLayout: PlaneLayout
+        get() = PlaneLayout.of(prefs.getString(KEY_ASCII_PLANE, null), keyboardStyle.asciiPlane)
+        set(value) = setPlaneLayouts(kanaPlaneLayout, value)
+
+    private fun setPlaneLayouts(kana: PlaneLayout, ascii: PlaneLayout) {
+        val legacy = KeyboardStyle.entries.firstOrNull {
+            it.kanaPlane == kana && it.asciiPlane == ascii
+        }
+        prefs.edit().apply {
+            putString(KEY_KANA_PLANE, kana.name)
+            putString(KEY_ASCII_PLANE, ascii.name)
+            if (legacy != null) putString(KEY_KEYBOARD_STYLE, legacy.name)
+        }.apply()
+        bumpRevision()
+    }
+
+    /** Flick direction threshold in dp; lower is more sensitive. */
+    var flickThresholdDp: Float
+        get() = coerceFlickThresholdDp(
+            prefs.getFloat(KEY_FLICK_THRESHOLD, DEFAULT_FLICK_THRESHOLD_DP)
+        )
+        set(value) {
+            prefs.edit().putFloat(KEY_FLICK_THRESHOLD, coerceFlickThresholdDp(value)).apply()
+            bumpRevision()
+        }
+
+    /** Hold time before a long-press fires (settings key, repeat start). */
+    var longPressMs: Int
+        get() = coerceLongPressMs(prefs.getInt(KEY_LONG_PRESS_MS, DEFAULT_LONG_PRESS_MS))
+        set(value) {
+            prefs.edit().putInt(KEY_LONG_PRESS_MS, coerceLongPressMs(value)).apply()
+            bumpRevision()
+        }
+
+    /** What the space / 空白 key does while composing. See [SpaceKeyBehavior]. */
+    var spaceKeyBehavior: SpaceKeyBehavior
+        get() = SpaceKeyBehavior.of(prefs.getString(KEY_SPACE_BEHAVIOR, null))
+        set(value) {
+            prefs.edit().putString(KEY_SPACE_BEHAVIOR, value.name).apply()
+            bumpRevision()
+        }
+
+    /** Candidate strip height as a multiple of the key height. */
+    var candidateStripHeightScale: Float
+        get() = coerceCandidateStripHeightScale(
+            prefs.getFloat(KEY_CANDIDATE_HEIGHT, DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE)
+        )
+        set(value) {
+            prefs.edit()
+                .putFloat(KEY_CANDIDATE_HEIGHT, coerceCandidateStripHeightScale(value))
+                .apply()
+            bumpRevision()
+        }
+
+    /** Whether mozc learns from conversions (history learning + history suggest). */
+    var learningEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LEARNING, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LEARNING, value).apply()
+            bumpRevision()
+        }
+
+    /** Gap between held-key repeats (backspace, cursor), in ms; lower is faster. */
+    var repeatIntervalMs: Int
+        get() = coerceRepeatIntervalMs(
+            prefs.getInt(KEY_REPEAT_INTERVAL_MS, DEFAULT_REPEAT_INTERVAL_MS)
+        )
+        set(value) {
+            prefs.edit().putInt(KEY_REPEAT_INTERVAL_MS, coerceRepeatIntervalMs(value)).apply()
+            bumpRevision()
+        }
+
+    /** Capitalise the first letter of a sentence on the ascii qwerty plane. */
+    var autoCapitalize: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CAPITALIZE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CAPITALIZE, value).apply()
+            bumpRevision()
+        }
+
+    /** Keypress click sound, played through the system sound effects. */
+    var keySoundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KEY_SOUND, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_KEY_SOUND, value).apply()
+            bumpRevision()
+        }
+
+    var keySoundVolume: Float
+        get() = prefs.getFloat(KEY_KEY_SOUND_VOLUME, DEFAULT_KEY_SOUND_VOLUME).coerceIn(0f, 1f)
+        set(value) {
+            prefs.edit().putFloat(KEY_KEY_SOUND_VOLUME, value.coerceIn(0f, 1f)).apply()
+            bumpRevision()
+        }
+
+    /** Vibration strength 0-100; 0 turns key vibration off. */
+    var hapticStrength: Int
+        get() = prefs.getInt(KEY_HAPTIC_STRENGTH, DEFAULT_HAPTIC_STRENGTH).coerceIn(0, 100)
+        set(value) {
+            prefs.edit().putInt(KEY_HAPTIC_STRENGTH, value.coerceIn(0, 100)).apply()
+            bumpRevision()
+        }
+
+    /**
      * The keyboard background image, or null for a plain colour.
      *
      * A copy under our own files directory, not the content URI the user picked: the IME runs in a
@@ -240,6 +356,18 @@ class ImeSettings(context: Context) {
         private const val KEY_TOGGLE_INPUT = "toggle_input"
         private const val KEY_INPUT_MODE = "input_mode"
         private const val KEY_TOGGLE_CONFIRM_DELAY_MS = "toggle_confirm_delay_ms"
+        private const val KEY_KANA_PLANE = "kana_plane_layout"
+        private const val KEY_ASCII_PLANE = "ascii_plane_layout"
+        private const val KEY_FLICK_THRESHOLD = "flick_threshold_dp"
+        private const val KEY_LONG_PRESS_MS = "long_press_ms"
+        private const val KEY_SPACE_BEHAVIOR = "space_key_behavior"
+        private const val KEY_CANDIDATE_HEIGHT = "candidate_strip_height_scale"
+        private const val KEY_LEARNING = "learning_enabled"
+        private const val KEY_REPEAT_INTERVAL_MS = "repeat_interval_ms"
+        private const val KEY_AUTO_CAPITALIZE = "auto_capitalize"
+        private const val KEY_KEY_SOUND = "key_sound_enabled"
+        private const val KEY_KEY_SOUND_VOLUME = "key_sound_volume"
+        private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
 
         /** Zero means the toggle cycle never settles by itself. See [toggleConfirmDelayMs]. */
         const val MIN_TOGGLE_CONFIRM_DELAY_MS = 0
@@ -269,5 +397,46 @@ class ImeSettings(context: Context) {
         /** Clamps a stored or slider-supplied width scale into the supported range. */
         fun coerceKeyboardWidthScale(value: Float): Float =
             value.coerceIn(MIN_KEYBOARD_WIDTH_SCALE, MAX_KEYBOARD_WIDTH_SCALE)
+
+        const val DEFAULT_FLICK_THRESHOLD_DP = 24f
+        const val MIN_FLICK_THRESHOLD_DP = 10f
+        const val MAX_FLICK_THRESHOLD_DP = 48f
+        fun coerceFlickThresholdDp(value: Float): Float =
+            value.coerceIn(MIN_FLICK_THRESHOLD_DP, MAX_FLICK_THRESHOLD_DP)
+
+        const val DEFAULT_LONG_PRESS_MS = 500
+        const val MIN_LONG_PRESS_MS = 200
+        const val MAX_LONG_PRESS_MS = 1000
+        fun coerceLongPressMs(value: Int): Int =
+            value.coerceIn(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS)
+
+        const val DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE = 1.0f
+        const val MIN_CANDIDATE_STRIP_HEIGHT_SCALE = 0.6f
+        const val MAX_CANDIDATE_STRIP_HEIGHT_SCALE = 1.6f
+        fun coerceCandidateStripHeightScale(value: Float): Float =
+            value.coerceIn(MIN_CANDIDATE_STRIP_HEIGHT_SCALE, MAX_CANDIDATE_STRIP_HEIGHT_SCALE)
+
+        const val DEFAULT_REPEAT_INTERVAL_MS = 70
+        const val MIN_REPEAT_INTERVAL_MS = 30
+        const val MAX_REPEAT_INTERVAL_MS = 200
+        fun coerceRepeatIntervalMs(value: Int): Int =
+            value.coerceIn(MIN_REPEAT_INTERVAL_MS, MAX_REPEAT_INTERVAL_MS)
+
+        const val DEFAULT_KEY_SOUND_VOLUME = 0.5f
+        const val DEFAULT_HAPTIC_STRENGTH = 50
+    }
+}
+
+/** What the space key does while a composition is in progress. */
+enum class SpaceKeyBehavior {
+    /** Convert the composition (the long-standing behaviour). */
+    CONVERT,
+
+    /** Always insert a space, committing any composition first. */
+    SPACE;
+
+    companion object {
+        fun of(name: String?): SpaceKeyBehavior =
+            entries.firstOrNull { it.name == name } ?: CONVERT
     }
 }

@@ -12,10 +12,13 @@ package io.github.soichi11208.zinna.keyboard
  * every switch through [resolve]. The layout files stay family-local and the mixing lives in one
  * place.
  */
-enum class KeyboardStyle(private val kana: String, private val ascii: String) {
-    FLICK(kana = FLICK_KANA, ascii = FLICK_ASCII),
-    QWERTY(kana = QWERTY_KANA, ascii = QWERTY_ASCII),
-    MIXED(kana = FLICK_KANA, ascii = QWERTY_ASCII);
+enum class KeyboardStyle(val kanaPlane: PlaneLayout, val asciiPlane: PlaneLayout) {
+    FLICK(PlaneLayout.TWELVE_KEY, PlaneLayout.TWELVE_KEY),
+    QWERTY(PlaneLayout.QWERTY, PlaneLayout.QWERTY),
+    MIXED(PlaneLayout.TWELVE_KEY, PlaneLayout.QWERTY);
+
+    private val kana: String get() = kanaPlane.kanaLayoutId
+    private val ascii: String get() = asciiPlane.asciiLayoutId
 
     /** The plane the keyboard opens on. */
     val defaultLayoutId: String get() = kana
@@ -44,3 +47,31 @@ private const val FLICK_KANA = "flick_kana"
 private const val FLICK_ASCII = "flick_ascii"
 private const val QWERTY_KANA = "qwerty_kana"
 private const val QWERTY_ASCII = "qwerty_ascii"
+
+/**
+ * Which layout family one plane （かな or 英数） uses, chosen per plane.
+ *
+ * The old single [KeyboardStyle] could express flick/flick, qwerty/qwerty and
+ * kana-flick/ascii-qwerty, but not kana-qwerty/ascii-flick. Per-plane choice covers
+ * all four; the old enum survives only as the migration source for stored settings.
+ */
+enum class PlaneLayout(val kanaLayoutId: String, val asciiLayoutId: String) {
+    TWELVE_KEY(kanaLayoutId = FLICK_KANA, asciiLayoutId = FLICK_ASCII),
+    QWERTY(kanaLayoutId = QWERTY_KANA, asciiLayoutId = QWERTY_ASCII);
+
+    companion object {
+        fun of(name: String?, fallback: PlaneLayout): PlaneLayout =
+            entries.firstOrNull { it.name == name } ?: fallback
+    }
+}
+
+/**
+ * The layout to actually show when a key asks for [requested], under per-plane choices.
+ * Symbol pages and unknown (user-supplied) layouts pass through, as before.
+ */
+fun resolvePlaneLayout(requested: String, kana: PlaneLayout, ascii: PlaneLayout): String =
+    when (requested) {
+        FLICK_KANA, QWERTY_KANA -> kana.kanaLayoutId
+        FLICK_ASCII, QWERTY_ASCII -> ascii.asciiLayoutId
+        else -> requested
+    }

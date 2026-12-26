@@ -7,7 +7,10 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
-import android.view.HapticFeedbackConstants
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.TextUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -56,6 +59,25 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             applyMicState()
             invalidate()
         }
+
+    /** Vibration strength 0-100, shared with the keyboard; 0 is off. */
+    var hapticStrength: Int = 50
+
+    private fun vibrate() {
+        if (!theme.hapticFeedback || hapticStrength <= 0) return
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                ?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        runCatching {
+            vibrator.vibrate(
+                VibrationEffect.createOneShot(15L, (hapticStrength * 255 / 100).coerceIn(1, 255))
+            )
+        }
+    }
 
     /** Told when the mic button at the strip's right end is tapped. */
     var micListener: (() -> Unit)? = null
@@ -163,9 +185,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
         compoundDrawablePadding = 0
         setOnClickListener { clicked ->
-            if (theme.hapticFeedback) {
-                clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            }
+            vibrate()
             micListener?.invoke()
         }
     }
@@ -336,9 +356,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             // Picking a candidate commits text just as a keypress does, so it gets the same
             // confirmation. Without it the strip is the one part of the keyboard that feels
             // dead under the thumb.
-            if (theme.hapticFeedback) {
-                clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            }
+            vibrate()
             // Read through the tag rather than capturing: the chip outlives the candidate it was
             // first built for, so a captured one would commit whatever was showing keystrokes ago.
             when (val tag = clicked.tag) {

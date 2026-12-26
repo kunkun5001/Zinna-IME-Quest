@@ -1,0 +1,243 @@
+{
+  "id": "flick_number",
+  "label": "数字 (12キー)",
+  "inputStyle": "FLICK_NUMBER",
+  "rows": [
+    {
+      "keys": [
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "!?#",
+            "action": {
+              "type": "layout",
+              "layoutId": "flick_symbol2"
+            }
+          },
+          "style": "MODIFIER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "1",
+            "action": {
+              "type": "symbol",
+              "text": "1"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "2",
+            "action": {
+              "type": "symbol",
+              "text": "2"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "3",
+            "action": {
+              "type": "symbol",
+              "text": "3"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "⌫",
+            "action": {
+              "type": "backspace"
+            }
+          },
+          "style": "ACTION",
+          "repeatable": true
+        }
+      ]
+    },
+    {
+      "keys": [
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "◀",
+            "action": {
+              "type": "cursor",
+              "delta": -1
+            }
+          },
+          "style": "MODIFIER",
+          "repeatable": true
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "4",
+            "action": {
+              "type": "symbol",
+              "text": "4"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "5",
+            "action": {
+              "type": "symbol",
+              "text": "5"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "6",
+            "action": {
+              "type": "symbol",
+              "text": "6"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "▶",
+            "action": {
+              "type": "cursor",
+              "delta": 1
+            }
+          },
+          "style": "MODIFIER",
+          "repeatable": true
+        }
+      ]
+    },
+    {
+      "keys": [
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "かな",
+            "action": {
+              "type": "layout",
+              "layoutId": "flick_kana"
+            }
+          },
+          "style": "MODIFIER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "7",
+            "action": {
+              "type": "symbol",
+              "text": "7"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "8",
+            "action": {
+              "type": "symbol",
+              "text": "8"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "9",
+            "action": {
+              "type": "symbol",
+              "text": "9"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "␣",
+            "action": {
+              "type": "space"
+            }
+          },
+          "style": "MODIFIER"
+        }
+      ]
+    },
+    {
+      "keys": [
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "英数",
+            "action": {
+              "type": "layout",
+              "layoutId": "flick_ascii"
+            }
+          },
+          "style": "MODIFIER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": ",",
+            "action": {
+              "type": "symbol",
+              "text": ","
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "0",
+            "action": {
+              "type": "symbol",
+              "text": "0"
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": ".",
+            "action": {
+              "type": "symbol",
+              "text": "."
+            }
+          },
+          "style": "CHARACTER"
+        },
+        {
+          "weight": 1.0,
+          "center": {
+            "label": "↵",
+            "action": {
+              "type": "enter"
+            }
+          },
+          "style": "ACTION"
+        }
+      ]
+    }
+  ]
+}

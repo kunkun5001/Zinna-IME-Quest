@@ -23,6 +23,45 @@ class PlaneLayoutTest {
     }
 
     @Test
+    fun threeStateOpensNumberPlanes() {
+        assertEquals("flick_number", resolveThreeStateLayout("flick_symbol", true))
+        assertEquals("qwerty_number", resolveThreeStateLayout("qwerty_symbol", true))
+        assertEquals("flick_symbol2", resolveThreeStateLayout("flick_symbol2", true))
+        assertEquals("flick_symbol", resolveThreeStateLayout("flick_symbol", false))
+        assertEquals("qwerty_symbol", resolveThreeStateLayout("qwerty_symbol", false))
+    }
+
+    @Test
+    fun commaPeriodKeysHideOnQwertyOnly() {
+        fun layout(id: String, labels: List<String>) = KeyboardLayout(
+            id = id,
+            label = id,
+            rows = listOf(
+                KeyRow(
+                    labels.map {
+                        KeySpec(
+                            center = KeyOutput(
+                                it,
+                                if (it == "␣") KeyAction.Space
+                                else KeyAction.InsertSymbol(it),
+                            ),
+                        )
+                    },
+                ),
+            ),
+        )
+        val qwerty = layout("qwerty_ascii", listOf(",", "␣", "."))
+        assertEquals(
+            listOf("␣"),
+            withoutCommaPeriodKeys(qwerty, show = false)
+                .rows[0].keys.map { it.center.label },
+        )
+        assertEquals(qwerty, withoutCommaPeriodKeys(qwerty, show = true))
+        val flick = layout("flick_ascii", listOf(".", "␣"))
+        assertEquals(flick, withoutCommaPeriodKeys(flick, show = false))
+    }
+
+    @Test
     fun legacyStylesMapToPlanes() {
         assertEquals(PlaneLayout.TWELVE_KEY, KeyboardStyle.FLICK.kanaPlane)
         assertEquals(PlaneLayout.TWELVE_KEY, KeyboardStyle.FLICK.asciiPlane)

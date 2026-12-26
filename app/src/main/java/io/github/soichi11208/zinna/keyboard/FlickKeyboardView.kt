@@ -44,6 +44,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         set(value) {
             field = value
             applyTheme()
+            updateTextSizes()
             invalidate()
         }
 
@@ -137,6 +138,14 @@ class FlickKeyboardView @JvmOverloads constructor(
      * sub-label in the corner. Display only — hiding the hint never disables
      * the long-press itself. See [qwertyLongPressSymbol].
      */
+    /** Key label size multiplier from settings; guide and hints follow. */
+    var labelScale: Float = 1f
+        set(value) {
+            field = value
+            updateTextSizes()
+            invalidate()
+        }
+
     var showLongPressHints: Boolean = true
         set(value) {
             field = value
@@ -235,18 +244,31 @@ class FlickKeyboardView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val rowCount = layout?.rows?.size ?: 4
-        val height = (theme.keyHeightDp * resources.displayMetrics.density * rowCount).toInt()
+        val natural = (theme.keyHeightDp * resources.displayMetrics.density * rowCount).toInt()
+        // An EXACTLY height is the window's total-height cap squeezing the
+        // key area (tall candidate strip, input preview): rows share what
+        // is left instead of the keyboard sinking past the window's edge.
+        val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+            MeasureSpec.getSize(heightMeasureSpec)
+        } else {
+            natural
+        }
         setMeasuredDimension(width, height)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        labelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
-        hintPaint.textSize = theme.labelSizeSp * HINT_TEXT_SCALE *
-            resources.displayMetrics.scaledDensity
-        enterLabelPaint.textSize = theme.labelSizeSp * 1.7f * resources.displayMetrics.scaledDensity
-        guideLabelPaint.textSize = theme.labelSizeSp * resources.displayMetrics.scaledDensity
+        updateTextSizes()
         refreshPlacement()
+    }
+
+    private fun updateTextSizes() {
+        val sizeSp = theme.labelSizeSp * labelScale
+        labelPaint.textSize = sizeSp * resources.displayMetrics.scaledDensity
+        hintPaint.textSize = sizeSp * HINT_TEXT_SCALE *
+            resources.displayMetrics.scaledDensity
+        enterLabelPaint.textSize = sizeSp * 1.7f * resources.displayMetrics.scaledDensity
+        guideLabelPaint.textSize = sizeSp * resources.displayMetrics.scaledDensity
     }
 
     private fun refreshPlacement() {

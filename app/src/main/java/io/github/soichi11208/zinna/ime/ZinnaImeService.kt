@@ -53,6 +53,8 @@ import io.github.soichi11208.zinna.keyboard.CandidateStripView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
+import io.github.soichi11208.zinna.keyboard.resolveThreeStateLayout
+import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -700,7 +702,7 @@ class ZinnaImeService : InputMethodService() {
         val loaded = (layout?.id?.let { repository.loadLayout(it) }
             ?: repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
             ?: repository.loadLayout(LayoutRepository.DEFAULT_LAYOUT_ID))
-            ?.let { withNumberRow(it) }
+            ?.let { prepareLayout(it) }
         if (loaded == null) Log.e(TAG, "default layout missing from assets")
         layout = loaded
         theme = resolveTheme()
@@ -746,6 +748,7 @@ class ZinnaImeService : InputMethodService() {
             flickThresholdDp = settings.flickThresholdDp
             longPressMs = settings.longPressMs.toLong()
             showLongPressHints = settings.showQwertyLongPressHints
+            labelScale = settings.keyLabelFontScale
             repeatIntervalMs = settings.repeatIntervalMs.toLong()
             hapticStrength = settings.hapticStrength
             // Rows keep the panel's width but place themselves in the window:
@@ -1232,16 +1235,23 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun insertSpace() {
+        // 半角スペース固定: a press that inserts a space inserts a half-width
+        // one on every plane. While composing in CONVERT behaviour the press
+        // still converts — no space lands, so there is nothing to force.
+        val fullWidth = !settings.halfWidthSpaceAlways &&
+            (layout?.inputStyle?.let { effectiveInputStyle(it) }?.fullWidthSpace ?: false)
         if (settings.spaceKeyBehavior == SpaceKeyBehavior.SPACE) {
             if (isComposing) render(session.submit())
-            val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }
-                ?.fullWidthSpace ?: false
             currentInputConnection?.commitText(if (fullWidth) FULL_WIDTH_SPACE else " ", 1)
+            return
+        }
+        if (settings.halfWidthSpaceAlways && !isComposing) {
+            currentInputConnection?.commitText(" ", 1)
+            showIdleActions()
             return
         }
         val state = session.sendSpecialKey(KeyEvent.SpecialKey.SPACE)
         if (state == null || !state.consumed) {
-            val fullWidth = layout?.inputStyle?.let { effectiveInputStyle(it) }?.fullWidthSpace ?: false
             currentInputConnection?.commitText(if (fullWidth) FULL_WIDTH_SPACE else " ", 1)
         }
         render(state)
@@ -1364,10 +1374,13 @@ class ZinnaImeService : InputMethodService() {
     private fun switchLayout(layoutId: String) {
         // The layouts point inside their own family; the user's style decides which family the
         // kana and alphabet planes actually come from, so every switch goes through it.
-        val resolved = resolvePlaneLayout(
-            layoutId, settings.kanaPlaneLayout, settings.asciiPlaneLayout
+        val resolved = resolveThreeStateLayout(
+            resolvePlaneLayout(
+                layoutId, settings.kanaPlaneLayout, settings.asciiPlaneLayout
+            ),
+            settings.threeStateKeyboard,
         )
-        val next = repository.loadLayout(resolved)?.let { withNumberRow(it) }
+        val next = repository.loadLayout(resolved)?.let { prepareLayout(it) }
         if (next == null) {
             Log.w(TAG, "layout $resolved not found; staying on ${layout?.id}")
             return
@@ -1397,6 +1410,10 @@ class ZinnaImeService : InputMethodService() {
      * files, and a user-supplied qwerty layout gets the row too. Digits go through Input so
      * mozc can still offer conversions for them on the kana plane.
      */
+    /** Settings-driven layout transforms, applied on every plane load. */
+    private fun prepareLayout(layout: KeyboardLayout): KeyboardLayout =
+        withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys)
+
     private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {
         if (!settings.qwertyNumberRow) return layout
         if (layout.id != "qwerty_kana" && layout.id != "qwerty_ascii") return layout
@@ -2179,8 +2196,8 @@ class ZinnaImeService : InputMethodService() {
             title = "絵文字",
             categories = categories,
             selectedLabel = emojiTabLabel,
-            columns = 6,
-            chipTextSizeSp = theme.labelSizeSp + 10f,
+            columns = ImeSettings.emojiColumns(settings.emojiSizeScale),
+            chipTextSizeSp = (theme.labelSizeSp + 10f) * settings.emojiSizeScale,
             emptyMessage = "最近使った絵文字はまだありません",
             onSelectCategory = { label ->
                 emojiTabLabel = label

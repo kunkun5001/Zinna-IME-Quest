@@ -964,6 +964,8 @@ private fun JapaneseInputCard() {
     var spaceBehavior by remember { mutableStateOf(settings.spaceKeyBehavior) }
     var candidateHeight by remember { mutableStateOf(settings.candidateStripHeightScale) }
     var learning by remember { mutableStateOf(settings.learningEnabled) }
+    var halfWidthSpace by remember { mutableStateOf(settings.halfWidthSpaceAlways) }
+    var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
     var confirmClearLearning by remember { mutableStateOf(false) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -1011,6 +1013,28 @@ private fun JapaneseInputCard() {
                 ),
                 selected = spaceBehavior,
                 onSelect = { spaceBehavior = it; settings.spaceKeyBehavior = it },
+            )
+
+            SwitchRow(
+                title = "半角スペース固定",
+                body = "スペースキーで入る空白を、かな面でも常に半角にします。" +
+                    "変換中のスペースは今まで通り変換に使われます",
+                checked = halfWidthSpace,
+                onCheckedChange = {
+                    halfWidthSpace = it
+                    settings.halfWidthSpaceAlways = it
+                },
+            )
+
+            SwitchRow(
+                title = "三状態キーボード",
+                body = "かな／英数／数字の3状態にし、「数字」「?123」で記号面ではなく" +
+                    "数字専用面を開きます。記号は数字面からもう1タップで開けます",
+                checked = threeState,
+                onCheckedChange = {
+                    threeState = it
+                    settings.threeStateKeyboard = it
+                },
             )
 
             Text(
@@ -1083,6 +1107,7 @@ private fun QwertyCard() {
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
     var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
+    var commaPeriodKeys by remember { mutableStateOf(settings.showCommaPeriodKeys) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1114,6 +1139,17 @@ private fun QwertyCard() {
                 body = "QWERTY面の最上段に1〜0の行を追加します。かな・英数どちらのQWERTYにも効きます",
                 checked = numberRow,
                 onCheckedChange = { numberRow = it; settings.qwertyNumberRow = it },
+            )
+
+            SwitchRow(
+                title = "カンマ／ピリオドキー",
+                body = "QWERTY面の下段に , .（かなQWERTYでは 、 。）のキーを表示します。" +
+                    "OFFにするとスペースキーが広がります",
+                checked = commaPeriodKeys,
+                onCheckedChange = {
+                    commaPeriodKeys = it
+                    settings.showCommaPeriodKeys = it
+                },
             )
 
             SwitchRow(
@@ -1264,6 +1300,8 @@ private fun AppearanceCard() {
     var opacity by remember { mutableStateOf(settings.backgroundOpacity) }
     var keyOpacity by remember { mutableStateOf(settings.keyOpacity) }
     var hasImage by remember { mutableStateOf(settings.backgroundImage != null) }
+    var fontScale by remember { mutableStateOf(settings.keyLabelFontScale) }
+    var emojiScale by remember { mutableStateOf(settings.emojiSizeScale) }
 
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -1348,6 +1386,40 @@ private fun AppearanceCard() {
                 onValueChange = { keyOpacity = it },
                 onValueChangeFinished = { settings.keyOpacity = keyOpacity },
                 valueRange = ImeSettings.MIN_KEY_OPACITY..ImeSettings.MAX_KEY_OPACITY,
+            )
+
+            HorizontalDivider()
+
+            Text(
+                "キーの文字サイズ  ${(fontScale * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "キーラベル（フリックのガイド含む）の大きさです",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = fontScale,
+                onValueChange = { fontScale = it },
+                onValueChangeFinished = { settings.keyLabelFontScale = fontScale },
+                valueRange = ImeSettings.MIN_KEY_LABEL_FONT_SCALE..
+                    ImeSettings.MAX_KEY_LABEL_FONT_SCALE,
+            )
+
+            Text(
+                "絵文字サイズ  ${(emojiScale * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                "絵文字パネルの表示サイズです。大きくすると1行の個数が減ります",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Slider(
+                value = emojiScale,
+                onValueChange = { emojiScale = it },
+                onValueChangeFinished = { settings.emojiSizeScale = emojiScale },
+                valueRange = ImeSettings.MIN_EMOJI_SIZE_SCALE..
+                    ImeSettings.MAX_EMOJI_SIZE_SCALE,
             )
         }
     }

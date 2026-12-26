@@ -294,6 +294,86 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
+    /**
+     * Always insert a half-width space from the space key (Gboard's 半角スペース).
+     *
+     * Kana planes normally type a full-width space; with this on the space
+     * that lands is half-width on every plane. Conversion is untouched:
+     * while composing in CONVERT behaviour the press still converts, and
+     * only a press that actually inserts a space is forced half-width.
+     */
+    var halfWidthSpaceAlways: Boolean
+        get() = prefs.getBoolean(KEY_HALF_WIDTH_SPACE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HALF_WIDTH_SPACE, value).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Three-state keyboard （かな／英数／数字）: the 数字 / ?123 key opens a
+     * dedicated number plane instead of the symbol plane. Symbols stay one
+     * more tap away from the number plane. On by default in this fork —
+     * the number plane is the third state the layout switch keys cycle
+     * through, and turning it off restores the old symbol-plane target.
+     */
+    var threeStateKeyboard: Boolean
+        get() = prefs.getBoolean(KEY_THREE_STATE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_THREE_STATE, value).apply()
+            bumpRevision()
+        }
+
+    /** Key label size multiplier on the theme's label size. */
+    var keyLabelFontScale: Float
+        get() = coerceKeyLabelFontScale(
+            prefs.getFloat(KEY_KEY_LABEL_FONT_SCALE, DEFAULT_KEY_LABEL_FONT_SCALE)
+        )
+        set(value) {
+            prefs.edit()
+                .putFloat(KEY_KEY_LABEL_FONT_SCALE, coerceKeyLabelFontScale(value))
+                .apply()
+            bumpRevision()
+        }
+
+    /** Emoji panel glyph size multiplier; the grid thins out as it grows. */
+    var emojiSizeScale: Float
+        get() = coerceEmojiSizeScale(
+            prefs.getFloat(KEY_EMOJI_SIZE_SCALE, DEFAULT_EMOJI_SIZE_SCALE)
+        )
+        set(value) {
+            prefs.edit().putFloat(KEY_EMOJI_SIZE_SCALE, coerceEmojiSizeScale(value)).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Show the comma / period keys on the qwerty planes (Gboard's toggle).
+     *
+     * Off removes , . (and 、 。 on kana qwerty) from the bottom row and
+     * the space key takes the room. The 12-key planes keep theirs — there
+     * the punctuation lives on flick directions, not on keys of its own.
+     */
+    var showCommaPeriodKeys: Boolean
+        get() = prefs.getBoolean(KEY_COMMA_PERIOD_KEYS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_COMMA_PERIOD_KEYS, value).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Independent input field at the very top of the keyboard.
+     *
+     * On a Quest panel, looking at the keys means not looking at the app,
+     * so the text being composed (and what precedes it) is mirrored above
+     * the candidate strip. Its height comes out of the key area under the
+     * total-height cap, so turning it on does not grow the window.
+     */
+    var showInputPreview: Boolean
+        get() = prefs.getBoolean(KEY_INPUT_PREVIEW, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_INPUT_PREVIEW, value).apply()
+            bumpRevision()
+        }
+
     /** Capitalise the first letter of a sentence on the ascii qwerty plane. */
     var autoCapitalize: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CAPITALIZE, false)
@@ -540,6 +620,12 @@ class ImeSettings(context: Context) {
         private const val KEY_QWERTY_NUMBER_ROW = "qwerty_number_row"
         private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val KEY_QWERTY_LONG_PRESS_HINTS = "qwerty_long_press_hints"
+        private const val KEY_HALF_WIDTH_SPACE = "half_width_space_always"
+        private const val KEY_THREE_STATE = "three_state_keyboard"
+        private const val KEY_KEY_LABEL_FONT_SCALE = "key_label_font_scale"
+        private const val KEY_EMOJI_SIZE_SCALE = "emoji_size_scale"
+        private const val KEY_COMMA_PERIOD_KEYS = "comma_period_keys"
+        private const val KEY_INPUT_PREVIEW = "input_preview"
         private const val KEY_TEXT_SHORTCUTS = "text_shortcuts"
         private const val KEY_KEYBOARD_ALIGNMENT = "keyboard_alignment"
         private const val KEY_KEYBOARD_PLACEMENT = "keyboard_placement"
@@ -621,8 +707,8 @@ class ImeSettings(context: Context) {
         fun coerceLongPressMs(value: Int): Int =
             value.coerceIn(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS)
 
-        const val DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE = 1.0f
-        const val MIN_CANDIDATE_STRIP_HEIGHT_SCALE = 0.6f
+        const val DEFAULT_CANDIDATE_STRIP_HEIGHT_SCALE = 0.8f
+        const val MIN_CANDIDATE_STRIP_HEIGHT_SCALE = 0.5f
         const val MAX_CANDIDATE_STRIP_HEIGHT_SCALE = 1.6f
         fun coerceCandidateStripHeightScale(value: Float): Float =
             value.coerceIn(MIN_CANDIDATE_STRIP_HEIGHT_SCALE, MAX_CANDIDATE_STRIP_HEIGHT_SCALE)
@@ -632,6 +718,25 @@ class ImeSettings(context: Context) {
         const val MAX_REPEAT_INTERVAL_MS = 200
         fun coerceRepeatIntervalMs(value: Int): Int =
             value.coerceIn(MIN_REPEAT_INTERVAL_MS, MAX_REPEAT_INTERVAL_MS)
+
+        const val DEFAULT_KEY_LABEL_FONT_SCALE = 1.0f
+        const val MIN_KEY_LABEL_FONT_SCALE = 0.7f
+        const val MAX_KEY_LABEL_FONT_SCALE = 1.5f
+        fun coerceKeyLabelFontScale(value: Float): Float =
+            value.coerceIn(MIN_KEY_LABEL_FONT_SCALE, MAX_KEY_LABEL_FONT_SCALE)
+
+        const val DEFAULT_EMOJI_SIZE_SCALE = 1.0f
+        const val MIN_EMOJI_SIZE_SCALE = 0.7f
+        const val MAX_EMOJI_SIZE_SCALE = 1.6f
+        fun coerceEmojiSizeScale(value: Float): Float =
+            value.coerceIn(MIN_EMOJI_SIZE_SCALE, MAX_EMOJI_SIZE_SCALE)
+
+        /** Emoji grid columns for a size scale: bigger glyphs, fewer across. */
+        fun emojiColumns(scale: Float): Int = when {
+            scale >= 1.3f -> 5
+            scale <= 0.8f -> 8
+            else -> 6
+        }
 
         const val DEFAULT_KEY_SOUND_VOLUME = 0.5f
         const val DEFAULT_HAPTIC_STRENGTH = 50

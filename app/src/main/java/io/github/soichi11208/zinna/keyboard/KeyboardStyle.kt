@@ -75,3 +75,45 @@ fun resolvePlaneLayout(requested: String, kana: PlaneLayout, ascii: PlaneLayout)
         FLICK_ASCII, QWERTY_ASCII -> ascii.asciiLayoutId
         else -> requested
     }
+
+/**
+ * The layout a symbol-plane request lands on under the three-state setting.
+ *
+ * With three states （かな／英数／数字） on, 数字 / ?123 opens the dedicated
+ * number plane of the same family; the symbol pages remain reachable from
+ * there. Off, every request passes through as before.
+ */
+fun resolveThreeStateLayout(requested: String, threeState: Boolean): String =
+    if (!threeState) {
+        requested
+    } else {
+        when (requested) {
+            "flick_symbol" -> "flick_number"
+            "qwerty_symbol" -> "qwerty_number"
+            else -> requested
+        }
+    }
+
+/**
+ * [layout] with the qwerty comma / period keys removed, when hidden.
+ *
+ * Only the qwerty planes carry , . as keys of their own (、 。 on kana
+ * qwerty); the rows keep their other keys and the space key stretches
+ * into the room because row weights renormalise. A layout without such
+ * keys — every 12-key plane — comes back unchanged.
+ */
+fun withoutCommaPeriodKeys(layout: KeyboardLayout, show: Boolean): KeyboardLayout {
+    if (show || !layout.id.startsWith("qwerty")) return layout
+    val rows = layout.rows.map { row ->
+        row.copy(
+            keys = row.keys.filterNot { key ->
+                key.center.label in COMMA_PERIOD_LABELS &&
+                    (key.center.action is KeyAction.InsertSymbol ||
+                        key.center.action is KeyAction.Input)
+            },
+        )
+    }
+    return if (rows == layout.rows) layout else layout.copy(rows = rows)
+}
+
+private val COMMA_PERIOD_LABELS = setOf(",", ".", "、", "。")

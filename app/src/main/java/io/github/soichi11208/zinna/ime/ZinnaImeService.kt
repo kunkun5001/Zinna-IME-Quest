@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.SharedPreferences
+import android.database.ContentObserver
 import android.content.ContentUris
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -60,6 +64,7 @@ import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.settings.SettingsActivity
 import io.github.soichi11208.zinna.settings.SpaceKeyBehavior
+import io.github.soichi11208.zinna.settings.VoiceProvider
 import io.github.soichi11208.zinna.settings.TextShortcut
 import io.github.soichi11208.zinna.settings.UserDictionaryActivity
 import io.github.soichi11208.zinna.settings.matchingTextShortcuts
@@ -67,6 +72,7 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
 import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.Context as MozcContext
 import org.mozc.android.inputmethod.japanese.protobuf.ProtoCommands.KeyEvent
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -98,6 +104,36 @@ class ZinnaImeService : InputMethodService() {
     /** [ImeSettings.revision] the current input view was built from. */
     private var builtFromRevision = Int.MIN_VALUE
 
+    /**
+     * Live settings application, for the settings screen's preview.
+     *
+     * The settings activity shares this process, so a preference change can
+     * rebuild the input view on the spot instead of waiting for the next
+     * input session. Two guards: while an overlay is open (toolbar edit mode
+     * writes the toolbar list, picking an emoji records it) a rebuild would
+     * slam the panel shut, so the strip is refreshed in place instead; and
+     * mid-dictation a rebuild would drop the voice bar. In both cases the
+     * revision is noted so the next open does not rebuild either — the
+     * change either already shows or is cosmetic until then.
+     */
+    private val settingsChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            if (!::settings.isInitialized) return@OnSharedPreferenceChangeListener
+            if (settings.revision == builtFromRevision) return@OnSharedPreferenceChangeListener
+            when {
+                overlayOpen -> {
+                    builtFromRevision = settings.revision
+                    if (!isComposing) showIdleActions()
+                }
+                voiceListening -> builtFromRevision = settings.revision
+                inputViewShown -> {
+                    setInputView(onCreateInputView())
+                    showIdleActions()
+                }
+                // Hidden: onStartInputView rebuilds on the revision check.
+            }
+        }
+
     private val clipboard = ClipboardHistory()
     private var clipboardManager: ClipboardManager? = null
     private enum class StripContent { IDLE_ACTIONS, CANDIDATES, CLIPBOARD }
@@ -111,6 +147,64 @@ class ZinnaImeService : InputMethodService() {
             onNewClip(entry)
             refreshClipboardDisplay()
         }
+    }
+
+    /**
+     * Watches MediaStore for new screenshots while the service lives.
+     *
+     * Quest screenshots land as files, not on the clipboard, and the keyboard
+     * closes the moment anything else is tapped — so the shot is taken while
+     * the keyboard is hidden, and only a watcher that runs then can offer it
+     * as a paste popup when the keyboard next opens. Needs the photo
+     * permission to read anything back; without it the query is empty and
+     * this stays silent.
+     */
+    private var lastScreenshotId = -1L
+    private val screenshotObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            val latest = latestScreenshot() ?: return
+            if (latest.first == lastScreenshotId) return
+            val isFirstSeen = lastScreenshotId < 0L
+            lastScreenshotId = latest.first
+            // The first sighting is the baseline (whatever was newest when the
+            // service started), not a fresh shot to pop up.
+            if (!isFirstSeen) {
+                onNewClip(
+                    ClipboardHistory.Entry.Image(
+                        latest.second,
+                        runCatching { contentResolver.getType(latest.second) }
+                            .getOrNull() ?: "image/png",
+                    )
+                )
+                refreshClipboardDisplay()
+            }
+        }
+    }
+
+    /** Newest screenshot as (MediaStore id, uri), or null without permission/none. */
+    private fun latestScreenshot(): Pair<Long, Uri>? {
+        if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return runCatching {
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf("%Screenshots%"),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val id = cursor.getLong(
+                    cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                )
+                id to ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id,
+                )
+            }
+        }.onFailure { Log.w(TAG, "screenshot watch query failed", it) }.getOrNull()
     }
 
     /** Full-panel overlay (toolbar menu / clipboard / phrases) replacing the keys. */
@@ -145,8 +239,17 @@ class ZinnaImeService : InputMethodService() {
         )
     }
 
-    /** Newest clipping popped up on the idle strip for a one-tap paste, Gboard-style. */
+    /**
+     * Newest clipping popped up on the idle strip for a one-tap paste, Gboard-style.
+     *
+     * Quest closes the keyboard the moment anything else is tapped, so a copy
+     * almost always happens while the keyboard is hidden. The popup therefore
+     * cannot require the input view to be up: a clipping caught while hidden
+     * is held as pending and offered when the keyboard next opens, as long as
+     * that is soon enough that it is still "the thing I just copied".
+     */
     private var popupEntry: ClipboardHistory.Entry? = null
+    private var popupExpiresAtMs = 0L
     private val popupHandler = Handler(Looper.getMainLooper())
     private val clearPopup = Runnable {
         popupEntry = null
@@ -155,10 +258,29 @@ class ZinnaImeService : InputMethodService() {
     private var inputViewShown = false
 
     private fun onNewClip(entry: ClipboardHistory.Entry) {
-        if (!settings.clipboardPopup || !inputViewShown) return
+        if (!settings.clipboardPopup) return
         // The entry just copied, not items().first(): pinned entries sit above the
         // history there, and the popup must offer the new clipping, not a pin.
         popupEntry = entry
+        popupHandler.removeCallbacks(clearPopup)
+        if (inputViewShown) {
+            popupExpiresAtMs = System.currentTimeMillis() + CLIP_POPUP_MS
+            popupHandler.postDelayed(clearPopup, CLIP_POPUP_MS)
+        } else {
+            // Held until the keyboard opens; onStartInputView arms the timer.
+            popupExpiresAtMs = System.currentTimeMillis() + CLIP_POPUP_PENDING_MS
+        }
+    }
+
+    /** Arms (or expires) the pending paste popup as the keyboard opens. */
+    private fun armPendingPopup() {
+        val entry = popupEntry ?: return
+        if (!settings.clipboardPopup ||
+            System.currentTimeMillis() > popupExpiresAtMs
+        ) {
+            popupEntry = null
+            return
+        }
         popupHandler.removeCallbacks(clearPopup)
         popupHandler.postDelayed(clearPopup, CLIP_POPUP_MS)
     }
@@ -235,7 +357,11 @@ class ZinnaImeService : InputMethodService() {
      * default recognizer is simply asked, and errors surface in the strip.
      */
     private var speechRecognizer: SpeechRecognizer? = null
+    private var recognizerProvider: VoiceProvider? = null
     private var voiceListening = false
+
+    /** Whether the keyboard is currently folded away for dictation. */
+    private var voiceMinimized = false
     private val voiceStatusHandler = Handler(Looper.getMainLooper())
     private val clearVoiceStatus = Runnable {
         if (!voiceListening) candidateView?.setVoiceStatus(null)
@@ -270,11 +396,37 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun startVoiceInput() {
+        val provider = settings.voiceProvider
+        if (speechRecognizer != null && recognizerProvider != provider) {
+            // The provider setting moved since the recognizer was bound; a
+            // SpeechRecognizer is tied to one service for its whole life.
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+            recognizerProvider = null
+        }
         val recognizer = speechRecognizer ?: runCatching {
-            SpeechRecognizer.createSpeechRecognizer(this)
-        }.getOrNull()?.also { speechRecognizer = it }
+            when (provider) {
+                VoiceProvider.DEFAULT -> SpeechRecognizer.createSpeechRecognizer(this)
+                VoiceProvider.HATCH -> SpeechRecognizer.createSpeechRecognizer(
+                    this,
+                    ComponentName(
+                        "com.facebook.aura",
+                        "com.facebook.aura.assist.HatchRecognitionService",
+                    ),
+                )
+            }
+        }.getOrNull()?.also {
+            speechRecognizer = it
+            recognizerProvider = provider
+        }
         if (recognizer == null) {
-            showVoiceMessage("音声認識を使えませんでした")
+            showVoiceMessage(
+                if (provider == VoiceProvider.HATCH) {
+                    "Hatchの音声認識を使えませんでした。設定で既定に戻せます"
+                } else {
+                    "音声認識を使えませんでした"
+                }
+            )
             return
         }
         recognizer.setRecognitionListener(voiceListener)
@@ -288,13 +440,15 @@ class ZinnaImeService : InputMethodService() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
         voiceListening = true
+        // Gboard's logic: dictation starts with the keyboard up unless the user
+        // folded it away last time; the fold state is remembered across sessions.
+        voiceMinimized = settings.voiceMinimized
         voiceStatusHandler.removeCallbacks(clearVoiceStatus)
         candidateView?.expanded = false
         candidateView?.setMicListening(true)
+        candidateView?.setVoiceListening(true, voiceMinimized)
         candidateView?.setVoiceStatus("聞き取り中…")
-        // Like Gboard, fold the keyboard away while listening: the strip alone — partial
-        // text plus the stop button — is all that is needed, and the panel shrinks with it.
-        keyboardView?.visibility = View.GONE
+        updateKeyboardVisibility()
         runCatching { recognizer.startListening(intent) }
             .onFailure {
                 Log.w(TAG, "startListening failed", it)
@@ -302,11 +456,36 @@ class ZinnaImeService : InputMethodService() {
             }
     }
 
+    /**
+     * The one place that decides whether the keys are on show: hidden while an
+     * overlay or the expanded candidate list covers them, or while dictation
+     * is minimised; visible otherwise.
+     */
+    private fun updateKeyboardVisibility() {
+        val hidden = overlayOpen ||
+            candidateView?.expanded == true ||
+            (voiceListening && voiceMinimized)
+        keyboardView?.visibility = if (hidden) View.GONE else View.VISIBLE
+    }
+
+    /** Folds/unfolds the keyboard mid-dictation and remembers the choice. */
+    private fun toggleVoiceMinimized() {
+        if (!voiceListening) return
+        voiceMinimized = !voiceMinimized
+        settings.voiceMinimized = voiceMinimized
+        // Saving bumps the settings revision; noting it here keeps the change
+        // listener from rebuilding the view in the middle of dictation.
+        builtFromRevision = settings.revision
+        candidateView?.setVoiceListening(true, voiceMinimized)
+        updateKeyboardVisibility()
+    }
+
     /** Restores the keyboard and strip after recognition ends, however it ends. */
     private fun endVoiceInput(message: String? = null) {
         voiceListening = false
         candidateView?.setMicListening(false)
-        if (candidateView?.expanded != true) keyboardView?.visibility = View.VISIBLE
+        candidateView?.setVoiceListening(false, voiceMinimized)
+        updateKeyboardVisibility()
         if (message != null) {
             showVoiceMessage(message)
         } else {
@@ -320,7 +499,15 @@ class ZinnaImeService : InputMethodService() {
         if (voiceListening) runCatching { speechRecognizer?.cancel() }
         speechRecognizer?.destroy()
         speechRecognizer = null
+        recognizerProvider = null
         if (voiceListening) endVoiceInput()
+    }
+
+    /** The voice bar's ✕: discard whatever was heard, unlike the mic's stop. */
+    private fun cancelVoiceByUser() {
+        if (!voiceListening) return
+        runCatching { speechRecognizer?.cancel() }
+        endVoiceInput(message = "キャンセルしました")
     }
 
     private fun showVoiceMessage(message: String) {
@@ -332,7 +519,9 @@ class ZinnaImeService : InputMethodService() {
     private val voiceListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) = Unit
         override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            candidateView?.setVoiceRms(rmsdB)
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -369,12 +558,16 @@ class ZinnaImeService : InputMethodService() {
         override fun onError(error: Int) {
             Log.w(TAG, "speech recognition error $error")
             endVoiceInput(
-                message = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "聞き取れませんでした"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                message = when {
+                    error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                        "聞き取れませんでした"
+                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "マイクの許可が必要です"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "音声認識が混み合っています"
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                        "音声認識が混み合っています"
+                    settings.voiceProvider == VoiceProvider.HATCH ->
+                        "Hatchで認識できませんでした。設定で既定に戻せます"
                     else -> "音声認識でエラーが起きました"
                 }
             )
@@ -414,6 +607,21 @@ class ZinnaImeService : InputMethodService() {
         repository = LayoutRepository(this)
         settings = ImeSettings(this)
         session = MozcSession(this)
+        instance = WeakReference(this)
+        settings.addChangeListener(settingsChangeListener)
+        // Baseline for the screenshot watcher, so the newest existing shot is
+        // not offered as a fresh popup on the first keyboard open.
+        lastScreenshotId = latestScreenshot()?.first ?: -1L
+        runCatching {
+            contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, screenshotObserver,
+            )
+        }.onFailure { Log.w(TAG, "screenshot observer registration failed", it) }
+        // Whatever is on the clipboard now is history, not a fresh copy: record
+        // it without arming the popup.
+        clipboard.record(
+            getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        )
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboardManager?.addPrimaryClipChangedListener(clipboardListener)
         clipboardPollingActive = true
@@ -437,7 +645,10 @@ class ZinnaImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val loaded = (repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
+        // A rebuild (settings preview, configuration change) keeps the plane
+        // the user was on instead of bouncing back to kana every slider move.
+        val loaded = (layout?.id?.let { repository.loadLayout(it) }
+            ?: repository.loadLayout(settings.kanaPlaneLayout.kanaLayoutId)
             ?: repository.loadLayout(LayoutRepository.DEFAULT_LAYOUT_ID))
             ?.let { withNumberRow(it) }
         if (loaded == null) Log.e(TAG, "default layout missing from assets")
@@ -481,10 +692,12 @@ class ZinnaImeService : InputMethodService() {
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
             menuListener = { showToolbarMenu() }
+            voiceCancelListener = { cancelVoiceByUser() }
+            voiceToggleMinimizeListener = { toggleVoiceMinimized() }
             // Expanding covers the keyboard rather than squeezing it: a two-row keyboard is not
             // usable, and there is nothing to type while reading the list anyway.
             expandedListener = CandidateStripView.OnExpandedChangeListener { open ->
-                keyboardView?.visibility = if (open) View.GONE else View.VISIBLE
+                updateKeyboardVisibility()
                 (layoutParams as? LinearLayout.LayoutParams)?.let {
                     it.height =
                         if (open) LinearLayout.LayoutParams.MATCH_PARENT else collapsedStripHeight
@@ -586,9 +799,15 @@ class ZinnaImeService : InputMethodService() {
         lastWordSpaceAtMs = 0L
         clientContextValid = false
         isComposing = false
-        // Also capture the current clip in case it changed while this service was not running.
-        clipboard.record(clipboardManager)
         inputViewShown = true
+        // Capture the current clip in case it changed while this service was
+        // not running (or while the keyboard was hidden and the poller could
+        // not read it); a genuinely new one earns the paste popup.
+        if (clipboard.record(clipboardManager)) {
+            clipboard.items().firstOrNull { !clipboard.isPinned(it) }
+                ?.let { onNewClip(it) }
+        }
+        armPendingPopup()
         closeOverlay()
         showIdleActions()
     }
@@ -635,8 +854,13 @@ class ZinnaImeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         inputViewShown = false
-        popupEntry = null
+        // Keep a still-fresh popup pending for the next open instead of
+        // dropping it: closing and reopening the keyboard is exactly the
+        // copy-then-paste round trip the popup exists for.
         popupHandler.removeCallbacks(clearPopup)
+        if (popupEntry != null) {
+            popupExpiresAtMs = System.currentTimeMillis() + CLIP_POPUP_PENDING_MS
+        }
         closeOverlay()
         cancelVoiceInput()
         super.onFinishInputView(finishingInput)
@@ -662,6 +886,11 @@ class ZinnaImeService : InputMethodService() {
         cancelVoiceInput()
         voiceStatusHandler.removeCallbacksAndMessages(null)
         cancelToggleConfirmTimer()
+        if (::settings.isInitialized) {
+            settings.removeChangeListener(settingsChangeListener)
+        }
+        runCatching { contentResolver.unregisterContentObserver(screenshotObserver) }
+        if (instance?.get() === this) instance = null
         clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
         clipboardManager = null
         session.close()
@@ -1157,9 +1386,12 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun render(state: MozcSession.State?) {
-        val ic = currentInputConnection ?: return
+        // No editor connection happens in the settings preview (the real IME
+        // shown with no input field): composition and candidates still render
+        // so keys feel alive, only the writes into an editor are skipped.
+        val ic = currentInputConnection
         if (state == null) {
-            recoverFromLostSession(ic)
+            if (ic != null) recoverFromLostSession(ic) else showIdleActions()
             return
         }
 
@@ -1170,26 +1402,28 @@ class ZinnaImeService : InputMethodService() {
                 nextHasComposition = state.hasComposition,
                 committedText = state.committedText,
             )
-        ic.beginBatchEdit()
-        if (state.committedText.isNotEmpty()) {
-            ic.commitText(state.committedText, 1)
-        }
-        if (state.preedit.isEmpty()) {
-            if (removeOldEditorComposition) {
-                // finishComposingText would confirm the stale one-character span instead.
-                ic.commitText("", 1)
+        if (ic != null) {
+            ic.beginBatchEdit()
+            if (state.committedText.isNotEmpty()) {
+                ic.commitText(state.committedText, 1)
+            }
+            if (state.preedit.isEmpty()) {
+                if (removeOldEditorComposition) {
+                    // finishComposingText would confirm the stale one-character span instead.
+                    ic.commitText("", 1)
+                } else {
+                    ic.finishComposingText()
+                }
             } else {
-                ic.finishComposingText()
+                val styled = SpannableString(state.preedit).apply {
+                    setSpan(UnderlineSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                ic.setComposingText(styled, 1)
             }
-        } else {
-            val styled = SpannableString(state.preedit).apply {
-                setSpan(UnderlineSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            ic.setComposingText(styled, 1)
-        }
-        ic.endBatchEdit()
+            ic.endBatchEdit()
 
-        placeComposingCaret(ic, state)
+            placeComposingCaret(ic, state)
+        }
 
         isComposing = state.hasComposition
         lastState = state
@@ -1282,6 +1516,8 @@ class ZinnaImeService : InputMethodService() {
         val id: String,
         val label: String,
         val iconRes: Int = 0,
+        /** Single glyph shown on the icon-only toolbar when there is no drawable. */
+        val glyph: String = "",
         val selected: Boolean = false,
         val run: () -> Unit,
     )
@@ -1291,21 +1527,24 @@ class ZinnaImeService : InputMethodService() {
             showClipboardPanel()
         },
         ToolbarItem("undo", UNDO_LABEL, R.drawable.ic_undo) { handleUndo() },
-        ToolbarItem("settings", "⚙ 設定") { openSettings() },
-        ToolbarItem("symbols", "記号") {
+        ToolbarItem("settings", "設定", glyph = "⚙") { openSettings() },
+        ToolbarItem("symbols", "記号", glyph = "記") {
             val qwerty = layout?.id?.startsWith("qwerty") == true
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
         },
-        ToolbarItem("phrases", "定型文") { showPhrasesPanel() },
-        ToolbarItem("emoji", "😀 絵文字") { showEmojiPanel() },
-        ToolbarItem("kaomoji", "(^^) 顔文字") { showKaomojiPanel() },
+        ToolbarItem("phrases", "定型文", glyph = "定") { showPhrasesPanel() },
+        ToolbarItem("emoji", "絵文字", glyph = "😀") { showEmojiPanel() },
+        ToolbarItem("kaomoji", "顔文字", glyph = "(^^)") { showKaomojiPanel() },
         ToolbarItem(
             "secret",
-            if (secretMode) "🔒 シークレット ON" else "🔓 シークレット OFF",
+            if (secretMode) "シークレット ON" else "シークレット OFF",
+            glyph = if (secretMode) "🔒" else "🔓",
             selected = secretMode,
         ) { toggleSecretMode() },
-        ToolbarItem("voice", "音声", R.drawable.ic_mic) { onMicButton() },
-        ToolbarItem("dictionary", "辞書") {
+        // No voice item: the round mic button already sits at the strip's
+        // right end, so a toolbar copy only duplicated it. A saved toolbar
+        // list still naming "voice" is skipped by the lookup in showIdleActions.
+        ToolbarItem("dictionary", "辞書", glyph = "辞") {
             runCatching {
                 startActivity(
                     Intent(this, UserDictionaryActivity::class.java)
@@ -1339,12 +1578,20 @@ class ZinnaImeService : InputMethodService() {
         // Tapping the notice turns it off. Skipped when the toggle itself is already
         // on the strip, where its ON label says the same thing.
         if (secretMode && "secret" !in settings.toolbarItems) {
-            actions += CandidateStripView.Action("🔒 学習停止中") { toggleSecretMode() }
+            actions += CandidateStripView.Action(
+                "🔒", contentDescription = "学習停止中",
+            ) { toggleSecretMode() }
         }
         val byId = toolbarItems().associateBy { it.id }
         for (id in settings.toolbarItems) {
             val item = byId[id] ?: continue
-            actions += CandidateStripView.Action(item.label, item.iconRes) { item.run() }
+            // Icon-only on the strip; the label survives as the spoken name
+            // and in the ☰ menu chips, where there is room to read it.
+            actions += CandidateStripView.Action(
+                label = if (item.iconRes != 0) "" else item.glyph,
+                iconRes = item.iconRes,
+                contentDescription = item.label,
+            ) { item.run() }
         }
         view.setActions(actions)
     }
@@ -1418,9 +1665,7 @@ class ZinnaImeService : InputMethodService() {
         if (!overlayOpen) return
         overlayOpen = false
         overlayView?.visibility = View.GONE
-        if (!voiceListening && candidateView?.expanded != true) {
-            keyboardView?.visibility = View.VISIBLE
-        }
+        updateKeyboardVisibility()
         if (stripContent == StripContent.CLIPBOARD) showIdleActions()
     }
 
@@ -1467,6 +1712,9 @@ class ZinnaImeService : InputMethodService() {
         val chosen = settings.toolbarItems.toMutableList()
         val pencil = overlayChip(if (menuEditMode) "✎ 編集中" else "✎ 編集", menuEditMode) {
             menuEditMode = !menuEditMode
+            // Reflect edits on the strip behind the menu right away; waiting
+            // for the keyboard to close made the edit look like it did nothing.
+            if (!isComposing) showIdleActions()
             showToolbarMenu()
         }
         val chips = toolbarItems().map { item ->
@@ -1480,6 +1728,7 @@ class ZinnaImeService : InputMethodService() {
                 if (menuEditMode) {
                     if (onToolbar) chosen.remove(item.id) else chosen.add(item.id)
                     settings.toolbarItems = chosen
+                    if (!isComposing) showIdleActions()
                     showToolbarMenu()
                 } else {
                     closeOverlay()
@@ -1698,11 +1947,16 @@ class ZinnaImeService : InputMethodService() {
                     row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                     column.addView(row)
                 }
-                val thumb = ImageView(this).apply {
+                // Square centre-cropped preview, larger than before: the
+                // thumbnail is for recognising the shot, the pasted file
+                // itself is untouched.
+                val thumb = SquareImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = borderedBackground(accent = false)
+                    setPadding(dp(2), dp(2), dp(2), dp(2))
                     runCatching {
                         setImageBitmap(
-                            contentResolver.loadThumbnail(uri, android.util.Size(256, 256), null)
+                            contentResolver.loadThumbnail(uri, android.util.Size(384, 384), null)
                         )
                     }
                     setOnClickListener {
@@ -1711,7 +1965,7 @@ class ZinnaImeService : InputMethodService() {
                 }
                 row?.addView(
                     thumb,
-                    LinearLayout.LayoutParams(0, dp(96), 1f)
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) },
                 )
             }
@@ -1731,14 +1985,31 @@ class ZinnaImeService : InputMethodService() {
         )
     }
 
+    /**
+     * Rounded border for clipboard entries, Nebia-toned: a muted purple edge
+     * normally, the theme accent for pinned entries, so each clipping reads
+     * as its own card over any background image.
+     */
+    private fun borderedBackground(accent: Boolean, filled: Boolean = false): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(if (filled) theme.keyColor else Color.TRANSPARENT)
+            setStroke(
+                dp(2),
+                if (accent) theme.keyPressedColor else CLIP_BORDER_COLOR,
+            )
+        }
+
     private fun clipboardRow(entry: ClipboardHistory.Entry): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(theme.keyColor)
-            }
+            // A visible border per entry: on a translucent panel over a
+            // background image, fill alone did not separate one clipping
+            // from the next. Pinned entries take the accent border.
+            background = borderedBackground(
+                accent = clipboard.isPinned(entry), filled = true,
+            )
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1760,8 +2031,10 @@ class ZinnaImeService : InputMethodService() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
             })
             is ClipboardHistory.Entry.Image -> {
-                content.addView(ImageView(this).apply {
+                content.addView(SquareImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = borderedBackground(accent = false)
+                    setPadding(dp(2), dp(2), dp(2), dp(2))
                     runCatching {
                         setImageBitmap(
                             contentResolver.loadThumbnail(
@@ -1769,7 +2042,7 @@ class ZinnaImeService : InputMethodService() {
                             )
                         )
                     }
-                }, LinearLayout.LayoutParams(dp(96), dp(64)))
+                }, LinearLayout.LayoutParams(dp(96), dp(96)))
                 content.addView(TextView(this).apply {
                     text = "画像"
                     setTextColor(theme.candidateTextColor)
@@ -1908,6 +2181,47 @@ class ZinnaImeService : InputMethodService() {
         private const val CLIP_POPUP_MS = 8000L
 
         /**
+         * How long a clipping caught while the keyboard was hidden stays
+         * pending for the next open. Long enough for copy → switch app →
+         * tap field; short enough that yesterday's copy never pops up.
+         */
+        private const val CLIP_POPUP_PENDING_MS = 120_000L
+
+        /** Muted Nebia purple for clipboard entry borders. */
+        private val CLIP_BORDER_COLOR = Color.rgb(0x4A, 0x3A, 0x7A)
+
+        /**
+         * The running service, for the settings screen's live preview.
+         *
+         * requestShowSelf/requestHideSelf are InputMethodService methods, so
+         * the settings activity — same process — asks through here. Weak, and
+         * cleared in onDestroy; null means this IME is not the selected one
+         * (or has not run yet), which the settings screen reports instead of
+         * pretending the preview opened.
+         */
+        private var instance: WeakReference<ZinnaImeService>? = null
+
+        /** Shows the real IME over the settings screen. False if not running. */
+        fun requestPreviewShow(): Boolean {
+            val service = instance?.get() ?: return false
+            if (android.os.Build.VERSION.SDK_INT < 28) return false
+            return runCatching {
+                service.requestShowSelf(0)
+                true
+            }.getOrDefault(false)
+        }
+
+        /** Hides the preview IME again. */
+        fun requestPreviewHide() {
+            val service = instance?.get() ?: return
+            if (android.os.Build.VERSION.SDK_INT < 28) return
+            runCatching { service.requestHideSelf(0) }
+        }
+
+        /** Whether the service is alive, i.e. this IME is the selected one. */
+        fun isRunning(): Boolean = instance?.get() != null
+
+        /**
          * How soon the second space must follow the first to become ". ".
          * Long enough for a deliberate double-tap on a ray-aimed panel,
          * short enough that pausing after a word and spacing again is safe.
@@ -1924,3 +2238,20 @@ class ZinnaImeService : InputMethodService() {
  */
 internal fun effectiveLearningEnabled(settingEnabled: Boolean, secretMode: Boolean): Boolean =
     settingEnabled && !secretMode
+
+/**
+ * An [ImageView] that measures itself square: height follows the width the
+ * grid column gives it. With CENTER_CROP the preview is a centre square of
+ * the image; the underlying file is never modified.
+ */
+private class SquareImageView(context: Context) : ImageView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        if (width > 0) {
+            val square = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+            super.onMeasure(square, square)
+        } else {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+}

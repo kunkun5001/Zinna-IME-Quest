@@ -383,6 +383,29 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
+    /** Which speech recognition service voice input binds. See [VoiceProvider]. */
+    var voiceProvider: VoiceProvider
+        get() = VoiceProvider.of(prefs.getString(KEY_VOICE_PROVIDER, null))
+        set(value) {
+            prefs.edit().putString(KEY_VOICE_PROVIDER, value.name).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Whether voice input folds the keyboard away while listening.
+     *
+     * Gboard's logic: dictation starts with the keyboard up, the user can fold it
+     * away (or bring it back) mid-dictation, and the choice is remembered for the
+     * next session. So this is the remembered state, not a fixed preference —
+     * the voice bar's expand/collapse button writes it.
+     */
+    var voiceMinimized: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_MINIMIZED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOICE_MINIMIZED, value).apply()
+            bumpRevision()
+        }
+
     /** Pop the newest clipping up on the strip for a one-tap paste. */
     var clipboardPopup: Boolean
         get() = prefs.getBoolean(KEY_CLIPBOARD_POPUP, true)
@@ -456,6 +479,22 @@ class ImeSettings(context: Context) {
             (backgroundOpacity * 100).toInt() * (1 shl 8) +
             (keyHeightScale * 100).toInt() * (1 shl 20)
 
+    /**
+     * Registers [listener] for any change to these settings.
+     *
+     * The IME service uses this to rebuild its view the moment a setting moves
+     * (the settings screen's live preview), instead of waiting for the next
+     * input session. SharedPreferences keeps only a weak reference to the
+     * listener, so the caller must hold it for as long as it wants callbacks.
+     */
+    fun addChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun removeChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
     private fun bumpRevision() {
         prefs.edit().putInt(KEY_REVISION, prefs.getInt(KEY_REVISION, 0) + 1).apply()
     }
@@ -498,6 +537,8 @@ class ImeSettings(context: Context) {
         private const val KEY_KEYBOARD_ALIGNMENT = "keyboard_alignment"
         private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
         private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
+        private const val KEY_VOICE_PROVIDER = "voice_provider"
+        private const val KEY_VOICE_MINIMIZED = "voice_minimized"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         val DEFAULT_TOOLBAR_ITEMS = listOf("clipboard", "undo", "settings", "symbols")
 
@@ -588,5 +629,19 @@ enum class SpaceKeyBehavior {
     companion object {
         fun of(name: String?): SpaceKeyBehavior =
             entries.firstOrNull { it.name == name } ?: CONVERT
+    }
+}
+
+/** Speech recognition service voice input binds. */
+enum class VoiceProvider {
+    /** The platform default — on Quest, Meta's system ASR. */
+    DEFAULT,
+
+    /** Hatch's recognition service, explicitly bound by component. */
+    HATCH;
+
+    companion object {
+        fun of(name: String?): VoiceProvider =
+            entries.firstOrNull { it.name == name } ?: DEFAULT
     }
 }

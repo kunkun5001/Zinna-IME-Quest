@@ -3,7 +3,11 @@ package io.github.soichi11208.zinna.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
@@ -43,6 +47,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         val label: String,
         /** Drawable to sit before the label, or 0 for none. */
         val iconRes: Int = 0,
+        /** Spoken name; the toolbar is icon-only, so this carries the label there. */
+        val contentDescription: String = label,
         val onSelected: () -> Unit,
     )
 
@@ -57,6 +63,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
             applyTheme(micButton)
             applyTheme(menuButton)
             applyTheme(voiceLabel)
+            applyTheme(voiceCancelButton)
+            applyTheme(voiceExpandButton)
+            waveformView.barColor = value.keyPressedColor
             applyMicState()
             invalidate()
         }
@@ -85,6 +94,37 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     /** Told when the menu button at the strip's left end is tapped. */
     var menuListener: (() -> Unit)? = null
+
+    /** Told when the voice bar's cancel (discard) button is tapped. */
+    var voiceCancelListener: (() -> Unit)? = null
+
+    /** Told when the voice bar's fold/unfold button is tapped. */
+    var voiceToggleMinimizeListener: (() -> Unit)? = null
+
+    /**
+     * Shows the voice bar controls (waveform, cancel, fold/unfold) while listening.
+     *
+     * The mic button itself becomes stop-and-commit; cancel discards, and the
+     * fold button swaps between the minimised bar and the full keyboard, the
+     * way Gboard's dictation does. [minimized] only picks the fold glyph.
+     */
+    fun setVoiceListening(listening: Boolean, minimized: Boolean) {
+        voiceControls.visibility = if (listening) VISIBLE else GONE
+        waveformView.visibility = if (listening) VISIBLE else GONE
+        voiceExpandButton.text = if (minimized) "⌃" else "⌄"
+        voiceExpandButton.contentDescription =
+            if (minimized) "キーボードを展開" else "キーボードを最小化"
+        waveformView.setAnimating(listening)
+        val density = resources.displayMetrics.density
+        (voiceLabel.layoutParams as? LayoutParams)?.let {
+            // Make room for the waveform and the two extra buttons on the right.
+            it.rightMargin = ((64 + if (listening) 52 + 96 else 0) * density).toInt()
+            voiceLabel.layoutParams = it
+        }
+    }
+
+    /** Feeds the recognizer's RMS level into the waveform. */
+    fun setVoiceRms(rmsDb: Float) = waveformView.setRms(rmsDb)
 
     private var micListening = false
 
@@ -211,6 +251,32 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         visibility = GONE
     }
 
+    /** Discard button on the voice bar; stop-and-commit stays on the mic. */
+    private val voiceCancelButton = TextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        text = "✕"
+        contentDescription = "音声入力をキャンセル"
+        setOnClickListener { vibrate(); voiceCancelListener?.invoke() }
+    }
+
+    /** Fold/unfold button on the voice bar. */
+    private val voiceExpandButton = TextView(context).apply {
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        text = "⌄"
+        contentDescription = "キーボードを最小化"
+        setOnClickListener { vibrate(); voiceToggleMinimizeListener?.invoke() }
+    }
+
+    private val voiceControls = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = GONE
+    }
+
+    private val waveformView = WaveformView(context).apply { visibility = GONE }
+
     init {
         val micWidth = (64 * resources.displayMetrics.density).toInt()
         val menuWidth = (56 * resources.displayMetrics.density).toInt()
@@ -239,9 +305,35 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             },
         )
+        val density = resources.displayMetrics.density
+        voiceControls.addView(
+            voiceCancelButton,
+            LinearLayout.LayoutParams((48 * density).toInt(), LayoutParams.MATCH_PARENT),
+        )
+        voiceControls.addView(
+            voiceExpandButton,
+            LinearLayout.LayoutParams((48 * density).toInt(), LayoutParams.MATCH_PARENT),
+        )
+        addView(
+            voiceControls,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = micWidth
+            },
+        )
+        addView(
+            waveformView,
+            LayoutParams((52 * density).toInt(), LayoutParams.MATCH_PARENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = micWidth + (96 * density).toInt()
+            },
+        )
         applyTheme(micButton)
         applyTheme(menuButton)
         applyTheme(voiceLabel)
+        applyTheme(voiceCancelButton)
+        applyTheme(voiceExpandButton)
+        waveformView.barColor = theme.keyPressedColor
         applyMicState()
     }
 
@@ -274,6 +366,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         candidates.forEachIndexed { index, candidate ->
             val view = container.getChildAt(index) as TextView
             view.tag = candidate
+            view.contentDescription = candidate.text
             if (view.text != candidate.text) view.text = candidate.text
             // A chip reused from the idle actions still has their icon attached.
             if (view.getTag(R.id.chip_icon) != 0) {
@@ -315,6 +408,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         actions.forEachIndexed { index, action ->
             val view = container.getChildAt(index) as TextView
             view.tag = action
+            view.contentDescription = action.contentDescription
             if (view.text != action.label) view.text = action.label
             if (view.getTag(R.id.chip_icon) != action.iconRes) {
                 view.setTag(R.id.chip_icon, action.iconRes)
@@ -347,6 +441,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         }
         val chip = existing ?: newChip().also { trailing = it }
         chip.tag = action
+        chip.contentDescription = action.contentDescription
         if (chip.text != action.label) chip.text = action.label
         val parent = container
         if (chip.parent !== parent) {
@@ -390,7 +485,10 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     private fun applyTheme(view: TextView) {
         val padding = (12 * resources.displayMetrics.density).toInt()
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
+        // The partial recognition result is read at a glance while speaking,
+        // so it runs a few sp larger than the candidate chips.
+        val sizeSp = if (view === voiceLabel) theme.labelSizeSp + 4f else theme.labelSizeSp
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         view.setTextColor(theme.candidateTextColor)
         view.setPadding(padding, padding / 2, padding, padding / 2)
         view.compoundDrawablePadding = padding / 2
@@ -399,4 +497,75 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     }
 
     fun clear() = setCandidates(emptyList(), -1)
+}
+
+/**
+ * Five bars that dance with the recognizer's RMS level while dictating.
+ *
+ * A level meter, not a recording: the bars are the recent RMS smoothed into
+ * per-bar phases, plus a slow idle sway so the bar never looks frozen when
+ * the room is quiet. Redraws on a short handler loop only while listening.
+ */
+private class WaveformView(context: Context) : android.view.View(context) {
+    var barColor: Int = 0
+        set(value) {
+            field = value
+            paint.color = value
+            invalidate()
+        }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private var level = 0f
+    private var phase = 0f
+    private var animating = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!animating) return
+            phase += 0.35f
+            level *= 0.82f
+            invalidate()
+            handler.postDelayed(this, 50L)
+        }
+    }
+
+    fun setAnimating(on: Boolean) {
+        if (animating == on) return
+        animating = on
+        handler.removeCallbacks(tick)
+        if (on) handler.post(tick) else invalidate()
+    }
+
+    /** RMS in dB, roughly -2 (quiet) to 10 (loud) from the platform recognizer. */
+    fun setRms(rmsDb: Float) {
+        level = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        setAnimating(false)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val bars = 5
+        val slot = width.toFloat() / bars
+        val barWidth = slot * 0.45f
+        val centerY = height / 2f
+        val maxHalf = height * 0.38f
+        for (i in 0 until bars) {
+            val sway = 0.18f + 0.12f * kotlin.math.sin(phase + i * 1.1f)
+            val amp = (sway + level * (0.55f + 0.3f * kotlin.math.sin(phase * 1.7f + i)))
+                .coerceIn(0.08f, 1f)
+            val half = maxHalf * amp
+            val left = i * slot + (slot - barWidth) / 2f
+            canvas.drawRoundRect(
+                left, centerY - half, left + barWidth, centerY + half,
+                barWidth / 2f, barWidth / 2f, paint,
+            )
+        }
+    }
 }

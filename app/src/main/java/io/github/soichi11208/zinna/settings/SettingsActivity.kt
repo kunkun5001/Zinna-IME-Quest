@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,7 @@ import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
+import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
@@ -68,9 +70,111 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             ZinnaTheme {
-                Scaffold { padding ->
+                Scaffold(
+                    // Fixed at the bottom of every category: show/hide the
+                    // real IME for a live preview, and switch keyboards
+                    // without leaving for the system settings app.
+                    bottomBar = { PreviewBar() },
+                ) { padding ->
                     SettingsScreen(Modifier.padding(padding))
                 }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        // The preview must not outlive the settings screen that asked for it.
+        ZinnaImeService.requestPreviewHide()
+        super.onDestroy()
+    }
+}
+
+/** Label of the currently selected IME, or its id when the label is unknown. */
+private fun currentImeLabel(context: Context): String {
+    val id = Settings.Secure.getString(
+        context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD,
+    ) ?: return "未選択"
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    val info = imm.inputMethodList.firstOrNull { it.id == id } ?: return id
+    return info.loadLabel(context.packageManager).toString()
+}
+
+/**
+ * Bottom bar on every settings screen: live-preview toggle plus keyboard switch.
+ *
+ * The preview shows the real IME (requestShowSelf) over this screen, so a
+ * slider move is visible on the actual keyboard as it happens — Samsung
+ * style, not a picture of one. It only works while this IME is the selected
+ * one; otherwise the bar says so and offers the picker. Leaving the screen
+ * hides the IME again (see onDestroy and the dispose effect below).
+ */
+@Composable
+private fun PreviewBar() {
+    val context = LocalContext.current
+    var previewShown by remember { mutableStateOf(false) }
+    var previewFailed by remember { mutableStateOf(false) }
+    var imeLabel by remember { mutableStateOf(currentImeLabel(context)) }
+
+    // Returning from the picker (or anywhere) refreshes which IME is current.
+    val lifecycleOwner = context as? ComponentActivity
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                imeLabel = currentImeLabel(context)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+            ZinnaImeService.requestPreviewHide()
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "現在のキーボード: $imeLabel",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = {
+                        if (previewShown) {
+                            ZinnaImeService.requestPreviewHide()
+                            previewShown = false
+                        } else if (ZinnaImeService.requestPreviewShow()) {
+                            previewShown = true
+                            previewFailed = false
+                        } else {
+                            previewFailed = true
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (previewShown) "キーボードを隠す" else "キーボードを表示")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val imm = context.getSystemService(
+                            Context.INPUT_METHOD_SERVICE
+                        ) as InputMethodManager
+                        imm.showInputMethodPicker()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("キーボード切替") }
+            }
+            if (previewFailed) {
+                Text(
+                    "プレビューにはこのキーボードが選択されている必要があります。" +
+                        "「キーボード切替」から選んでください",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -85,7 +189,7 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
     INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズと寄せ"),
     JAPANESE("日本語入力", "フリック感度、スペースキー、学習"),
     QWERTY("QWERTY", "数字行、長押し記号、自動大文字化、入力音と振動"),
-    VOICE("音声入力", "マイク許可、語尾の？対策"),
+    VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
     APPEARANCE("外観", "背景画像、キー不透明度"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
     DICTIONARY("辞書・学習", "ユーザー辞書、テキストショートカット"),
@@ -1060,6 +1164,7 @@ private fun VoiceCard() {
     ) { granted = it }
     val settings = remember { ImeSettings(context) }
     var stripQuestion by remember { mutableStateOf(settings.stripVoiceQuestionMark) }
+    var provider by remember { mutableStateOf(settings.voiceProvider) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1069,6 +1174,21 @@ private fun VoiceCard() {
                     "認識は端末の音声認識サービスが行います",
                 style = MaterialTheme.typography.bodySmall,
             )
+            Text("音声認識サービス", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "既定はQuest標準の認識サービスです。Hatchは別の認識サービスを" +
+                    "直接指定します。うまく認識できないときは既定に戻してください",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ChoiceButtons(
+                options = listOf(
+                    VoiceProvider.DEFAULT to "既定（Meta ASR）",
+                    VoiceProvider.HATCH to "Hatch",
+                ),
+                selected = provider,
+                onSelect = { provider = it; settings.voiceProvider = it },
+            )
+            HorizontalDivider()
             SwitchRow(
                 title = "音声結果の末尾の？を落とす",
                 body = "Questの音声認識は語尾に？を誤って付けることが多いため、末尾の？を落とします。" +

@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -12,10 +16,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +58,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +83,9 @@ import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
 import io.github.soichi11208.zinna.mozc.UserDictionary
 import io.github.soichi11208.zinna.theme.ZinnaTheme
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
 /**
@@ -206,12 +225,11 @@ private fun PreviewBar() {
  * two levels deep and every card already manages its own state.
  */
 private enum class SettingsCategory(val title: String, val subtitle: String) {
-    INPUT("入力方式", "面ごとの配列、トグル／フリック、サイズと寄せ"),
-    JAPANESE("日本語入力", "配列プレビュー、フリック感度、スペースキー、学習"),
+    INPUT("入力方式・日本語入力", "配列プレビュー、トグル／フリック、スペースキー、学習、配置"),
     COMMON("共通", "入力音、振動、長押し、候補バー、入力欄表示"),
     QWERTY("QWERTY", "数字行、長押し記号、自動大文字化"),
     VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
-    APPEARANCE("外観", "背景画像、キー不透明度"),
+    APPEARANCE("外観", "背景画像とトリミング、キー不透明度"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
     DICTIONARY("辞書・学習", "ユーザー辞書、テキストショートカット"),
     BACKUP("バックアップ", "プロフィールの書き出し／読み込み"),
@@ -229,6 +247,8 @@ private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: Strin
     var category by remember {
         mutableStateOf(
             SettingsCategory.entries.firstOrNull { it.name == initialCategory }
+                // 日本語入力 merged into 入力方式・日本語入力; old deep links still land.
+                ?: if (initialCategory == "JAPANESE") SettingsCategory.INPUT else null
         )
     }
 
@@ -272,10 +292,9 @@ private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: Strin
             }
             when (current) {
                 SettingsCategory.INPUT -> {
-                    KeyboardCard()
+                    InputJapaneseCard()
                     TestInputField()
                 }
-                SettingsCategory.JAPANESE -> JapaneseInputCard()
                 SettingsCategory.COMMON -> CommonCard()
                 SettingsCategory.QWERTY -> QwertyCard()
                 SettingsCategory.VOICE -> VoiceCard()
@@ -286,7 +305,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: Strin
                     TextShortcutsCard()
                     InfoCard(
                         title = "変換の学習",
-                        body = "学習の有効／無効と学習データの削除は「日本語入力」にあります",
+                        body = "学習の有効／無効と学習データの削除は「入力方式・日本語入力」にあります",
                     )
                 }
                 SettingsCategory.BACKUP -> BackupCard()
@@ -708,47 +727,101 @@ private val BACKUP_EXTRAS = ProfileBackup.Extras(
 private const val MIN_PASSPHRASE = 8
 
 /**
- * How the keyboard is laid out and how big it is — choices about the input surface rather than
- * about how it looks, which is why they are not in [AppearanceCard].
+ * Input method and Japanese input in one category, Gboard style: the kana
+ * plane is picked from layout previews at the top, then the toggle/flick
+ * choice, then the settings list. Sub-settings that cannot act on the
+ * current planes/mode are hidden rather than greyed out — toggle settings
+ * need a 12-key plane in toggle/both mode, flick settings a 12-key plane
+ * in flick/both mode. The flick guide is the exception: the symbol/number
+ * plane is flick-shaped whatever the kana/ascii planes are, so it stays
+ * visible in flick/both mode even with QWERTY on both planes.
+ * QWERTY-only settings keep their own category.
  */
 @Composable
-private fun KeyboardCard() {
+private fun InputJapaneseCard() {
     val context = LocalContext.current
     val settings = remember { ImeSettings(context) }
+    val repository = remember { LayoutRepository(context) }
+    val twelveKeyLayout = remember {
+        repository.loadLayout(PlaneLayout.TWELVE_KEY.kanaLayoutId)
+    }
+    val qwertyLayout = remember {
+        repository.loadLayout(PlaneLayout.QWERTY.kanaLayoutId)
+    }
 
     var kanaPlane by remember { mutableStateOf(settings.kanaPlaneLayout) }
     var asciiPlane by remember { mutableStateOf(settings.asciiPlaneLayout) }
-    var guide by remember { mutableStateOf(settings.flickGuideStyle) }
-    var symbolAllDirections by remember { mutableStateOf(settings.showAllDirectionsOnSymbolPlane) }
     var inputMode by remember { mutableStateOf(settings.inputMode) }
     var toggleConfirmDelayMs by remember {
         mutableStateOf(settings.toggleConfirmDelayMs.toFloat())
     }
+    var guide by remember { mutableStateOf(settings.flickGuideStyle) }
+    var symbolAllDirections by remember { mutableStateOf(settings.showAllDirectionsOnSymbolPlane) }
+    var flickThreshold by remember { mutableStateOf(settings.flickThresholdDp) }
+    var spaceBehavior by remember { mutableStateOf(settings.spaceKeyBehavior) }
+    var halfWidthSpace by remember { mutableStateOf(settings.halfWidthSpaceAlways) }
+    var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
     var placement by remember { mutableStateOf(settings.keyboardPlacement) }
     var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
     var rowAlignments by remember { mutableStateOf(settings.rowAlignments) }
+    var learning by remember { mutableStateOf(settings.learningEnabled) }
+    var confirmClearLearning by remember { mutableStateOf(false) }
+
+    val hasTwelveKeyPlane =
+        kanaPlane == PlaneLayout.TWELVE_KEY || asciiPlane == PlaneLayout.TWELVE_KEY
+    val showToggleSettings = hasTwelveKeyPlane && inputMode.usesToggle
+    val showFlickSettings = hasTwelveKeyPlane && inputMode.usesFlick
+    val showFlickGuide = inputMode.usesFlick
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("キーボード", style = MaterialTheme.typography.titleMedium)
+            Text("入力方式・日本語入力", style = MaterialTheme.typography.titleMedium)
 
-            Text("面ごとの配列", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "かな面と英数面それぞれで、12キーかQWERTYかを選べます。" +
-                    "キーボード上のキーで面を切り替えたときも、この選択に従います",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text("かな面", style = MaterialTheme.typography.bodyMedium)
-            ChoiceButtons(
-                options = listOf(
-                    PlaneLayout.TWELVE_KEY to "12キー（トグル／フリック）",
-                    PlaneLayout.QWERTY to "QWERTY（ローマ字）",
-                ),
-                selected = kanaPlane,
-                onSelect = { kanaPlane = it; settings.kanaPlaneLayout = it },
-            )
-            Text("英数面", style = MaterialTheme.typography.bodyMedium)
-            ChoiceButtons(
+            Text("かな面のレイアウト", style = MaterialTheme.typography.bodyLarge)
+            if (twelveKeyLayout != null && qwertyLayout != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MiniLayout(
+                        title = "12キー",
+                        layout = twelveKeyLayout,
+                        selected = kanaPlane == PlaneLayout.TWELVE_KEY,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            kanaPlane = PlaneLayout.TWELVE_KEY
+                            settings.kanaPlaneLayout = PlaneLayout.TWELVE_KEY
+                        },
+                    )
+                    MiniLayout(
+                        title = "QWERTY",
+                        layout = qwertyLayout,
+                        selected = kanaPlane == PlaneLayout.QWERTY,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            kanaPlane = PlaneLayout.QWERTY
+                            settings.kanaPlaneLayout = PlaneLayout.QWERTY
+                        },
+                    )
+                }
+                Text(
+                    "プレビューを押すとかな面が切り替わります。枠で囲まれている方が使用中です",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                // Layout data missing: keep the plane switchable without previews.
+                ChoiceButtons(
+                    options = listOf(
+                        PlaneLayout.TWELVE_KEY to "12キー（トグル／フリック）",
+                        PlaneLayout.QWERTY to "QWERTY（ローマ字）",
+                    ),
+                    selected = kanaPlane,
+                    onSelect = { kanaPlane = it; settings.kanaPlaneLayout = it },
+                )
+            }
+
+            Text("英数面のレイアウト", style = MaterialTheme.typography.bodyLarge)
+            CompactChoiceRow(
                 options = listOf(
                     PlaneLayout.TWELVE_KEY to "12キー",
                     PlaneLayout.QWERTY to "QWERTY",
@@ -756,101 +829,154 @@ private fun KeyboardCard() {
                 selected = asciiPlane,
                 onSelect = { asciiPlane = it; settings.asciiPlaneLayout = it },
             )
+            Text(
+                "キーボード上のキーで面を切り替えたときも、この選択に従います",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            HorizontalDivider()
 
             Text("トグル／フリック", style = MaterialTheme.typography.bodyLarge)
             Text(
                 "トグルは同じキーを続けて押して「あ→い→う→え→お」と切り替える携帯入力。" +
                     "フリックは方向に振って選ぶ入力。両方ではどちらも使えます。" +
+                    "12キー面と記号面に効きます。" +
                     "同じ文字を続けたいときはカーソルキーで区切ってください",
                 style = MaterialTheme.typography.bodySmall,
             )
-            for ((option, label) in listOf(
-                InputMode.TOGGLE to "トグル",
-                InputMode.FLICK to "フリック",
-                InputMode.BOTH to "両方",
-            )) {
-                val onSelect = {
-                    inputMode = option
-                    settings.inputMode = option
-                }
-                if (inputMode == option) {
-                    Button(onClick = onSelect, modifier = Modifier.fillMaxWidth()) { Text(label) }
-                } else {
-                    OutlinedButton(
-                        onClick = onSelect,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(label) }
-                }
+            CompactChoiceRow(
+                options = listOf(
+                    InputMode.TOGGLE to "トグル",
+                    InputMode.FLICK to "フリック",
+                    InputMode.BOTH to "両方",
+                ),
+                selected = inputMode,
+                onSelect = { inputMode = it; settings.inputMode = it },
+            )
+
+            if (showToggleSettings) {
+                Text(
+                    "トグル自動確定  " +
+                        if (toggleConfirmDelayMs <= 0f) "しない"
+                        else "%.1f秒".format(toggleConfirmDelayMs / 1000f),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    "最後のキー入力からこの時間が経つと文字が確定し、次に同じキーを押すと" +
+                        "新しい文字になります。0秒にすると自動では確定しません",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Slider(
+                    value = toggleConfirmDelayMs,
+                    onValueChange = { toggleConfirmDelayMs = it },
+                    onValueChangeFinished = {
+                        settings.toggleConfirmDelayMs = toggleConfirmDelayMs.toInt()
+                    },
+                    valueRange = ImeSettings.MIN_TOGGLE_CONFIRM_DELAY_MS.toFloat()..
+                        ImeSettings.MAX_TOGGLE_CONFIRM_DELAY_MS.toFloat(),
+                    steps = 19,
+                )
             }
 
-            Text(
-                "トグル自動確定  " +
-                    if (toggleConfirmDelayMs <= 0f) "しない"
-                    else "%.1f秒".format(toggleConfirmDelayMs / 1000f),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "最後のキー入力からこの時間が経つと文字が確定し、次に同じキーを押すと" +
-                    "新しい文字になります。0秒にすると自動では確定しません",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = toggleConfirmDelayMs,
-                onValueChange = { toggleConfirmDelayMs = it },
-                onValueChangeFinished = {
-                    settings.toggleConfirmDelayMs = toggleConfirmDelayMs.toInt()
-                },
-                valueRange = ImeSettings.MIN_TOGGLE_CONFIRM_DELAY_MS.toFloat()..
-                    ImeSettings.MAX_TOGGLE_CONFIRM_DELAY_MS.toFloat(),
-                steps = 19,
-                enabled = inputMode.usesToggle,
-            )
+            if (showFlickSettings) {
+                Text(
+                    "フリック感度  ${flickThreshold.toInt()}dp",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    "方向判定になる移動量。小さいほど敏感で、少し振っただけで方向が決まります",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Slider(
+                    value = flickThreshold,
+                    onValueChange = { flickThreshold = it },
+                    onValueChangeFinished = { settings.flickThresholdDp = flickThreshold },
+                    valueRange = ImeSettings.MIN_FLICK_THRESHOLD_DP..
+                        ImeSettings.MAX_FLICK_THRESHOLD_DP,
+                )
+            }
+
+            if (showFlickGuide) {
+                Text("フリック中の表示", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "キーを押している間に何を出すか。フリック配列のときだけ効きます",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                for ((option, label) in listOf(
+                    FlickGuideStyle.PREVIEW to "離したら入る文字だけ",
+                    FlickGuideStyle.DIRECTIONS to "4方向すべて",
+                )) {
+                    val onSelect = {
+                        guide = option
+                        settings.flickGuideStyle = option
+                    }
+                    if (guide == option) {
+                        Button(onClick = onSelect, modifier = Modifier.fillMaxWidth()) {
+                            Text(label)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onSelect,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(label) }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("記号面は常に4方向", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "記号はどの方向に何があるか覚えにくいので、上の選択に関わらず記号面だけ" +
+                                "4方向すべてを出します",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = symbolAllDirections,
+                        onCheckedChange = {
+                            symbolAllDirections = it
+                            settings.showAllDirectionsOnSymbolPlane = it
+                        },
+                    )
+                }
+            }
 
             HorizontalDivider()
 
-            Text("フリック中の表示", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "キーを押している間に何を出すか。フリック配列のときだけ効きます",
-                style = MaterialTheme.typography.bodySmall,
+            Text("スペースキーの動作", style = MaterialTheme.typography.bodyLarge)
+            ChoiceButtons(
+                options = listOf(
+                    SpaceKeyBehavior.CONVERT to "変換",
+                    SpaceKeyBehavior.SPACE to "空白を入力",
+                ),
+                selected = spaceBehavior,
+                onSelect = { spaceBehavior = it; settings.spaceKeyBehavior = it },
             )
-            for ((option, label) in listOf(
-                FlickGuideStyle.PREVIEW to "離したら入る文字だけ",
-                FlickGuideStyle.DIRECTIONS to "4方向すべて",
-            )) {
-                val onSelect = {
-                    guide = option
-                    settings.flickGuideStyle = option
-                }
-                if (guide == option) {
-                    Button(onClick = onSelect, modifier = Modifier.fillMaxWidth()) { Text(label) }
-                } else {
-                    OutlinedButton(
-                        onClick = onSelect,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(label) }
-                }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("記号面は常に4方向", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "記号はどの方向に何があるか覚えにくいので、上の選択に関わらず記号面だけ" +
-                            "4方向すべてを出します",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = symbolAllDirections,
-                    onCheckedChange = {
-                        symbolAllDirections = it
-                        settings.showAllDirectionsOnSymbolPlane = it
-                    },
-                )
-            }
+            SwitchRow(
+                title = "半角スペース固定",
+                body = "スペースキーで入る空白を、かな面でも常に半角にします。" +
+                    "変換中のスペースは今まで通り変換に使われます",
+                checked = halfWidthSpace,
+                onCheckedChange = {
+                    halfWidthSpace = it
+                    settings.halfWidthSpaceAlways = it
+                },
+            )
+
+            SwitchRow(
+                title = "三状態キーボード",
+                body = "かな／英数／数字の3状態にし、「数字」「?123」で記号面ではなく" +
+                    "数字専用面を開きます。記号は数字面からもう1タップで開けます",
+                checked = threeState,
+                onCheckedChange = {
+                    threeState = it
+                    settings.threeStateKeyboard = it
+                },
+            )
 
             HorizontalDivider()
 
@@ -870,21 +996,22 @@ private fun KeyboardCard() {
                 onSelect = { placement = it; settings.keyboardPlacement = it },
             )
 
-            Text("余りスペース", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "左・右に寄せたときに横へ余る列の使い道。「いっぱい」では" +
-                    "表示されません",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceButtons(
-                options = listOf(
-                    SpareSpaceMode.NONE to "なし",
-                    SpareSpaceMode.CURSOR_PAD to "カーソルパッド",
-                    SpareSpaceMode.CANDIDATES to "候補の展開表示",
-                ),
-                selected = spareMode,
-                onSelect = { spareMode = it; settings.spareSpaceMode = it },
-            )
+            if (placement != KeyboardPlacement.FULL) {
+                Text("余りスペース", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "左・右に寄せたときに横へ余る列の使い道",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                ChoiceButtons(
+                    options = listOf(
+                        SpareSpaceMode.NONE to "なし",
+                        SpareSpaceMode.CURSOR_PAD to "カーソルパッド",
+                        SpareSpaceMode.CANDIDATES to "候補の展開表示",
+                    ),
+                    selected = spareMode,
+                    onSelect = { spareMode = it; settings.spareSpaceMode = it },
+                )
+            }
 
             Text("行ごとの寄せ", style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -910,7 +1037,47 @@ private fun KeyboardCard() {
                     },
                 )
             }
+
+            HorizontalDivider()
+
+            SwitchRow(
+                title = "変換の学習",
+                body = "よく使う変換を覚えて候補の順位に反映します。切ると学習も履歴からの予測も止まります",
+                checked = learning,
+                onCheckedChange = { learning = it; settings.learningEnabled = it },
+            )
+            OutlinedButton(
+                onClick = { confirmClearLearning = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("学習データを削除") }
         }
+    }
+
+    if (confirmClearLearning) {
+        AlertDialog(
+            onDismissRequest = { confirmClearLearning = false },
+            title = { Text("学習データを削除") },
+            text = {
+                Text(
+                    "変換の学習内容を消します。ユーザー辞書は消えません。" +
+                        "エンジンが動いている間は書き戻されてしまうので、" +
+                        "削除はアプリを終了して次に開いたときに反映されます"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmClearLearning = false
+                    java.io.File(context.filesDir, MozcEngine.CLEAR_LEARNING_FLAG)
+                        .writeText("1")
+                    exitProcess(0)
+                }) { Text("終了して削除") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { confirmClearLearning = false }) {
+                    Text("やめる")
+                }
+            },
+        )
     }
 }
 
@@ -980,45 +1147,23 @@ private fun SwitchRow(
 
 
 /**
- * Gboard-style layout thumbnails at the top of the Japanese settings:
- * the 12-key and QWERTY kana planes drawn from their real layout data,
- * with the plane currently chosen for kana outlined. Display only —
- * the choice itself lives in 入力方式. Handwriting / GODAN / 五十音 are
- * deliberately absent: this keyboard does not have those planes.
+ * Gboard-style layout thumbnail drawn from the plane's real layout data.
+ * Tapping it selects that plane for kana; the selected one is outlined
+ * and labelled 使用中. Handwriting / GODAN / 五十音 are deliberately
+ * absent: this keyboard does not have those planes.
  */
 @Composable
-private fun LayoutPreview() {
-    val context = LocalContext.current
-    val settings = remember { ImeSettings(context) }
-    val repository = remember { LayoutRepository(context) }
-    val twelveKey = remember { repository.loadLayout("flick_kana") }
-    val qwerty = remember { repository.loadLayout("qwerty_kana") }
-    val kanaPlane = remember { settings.kanaPlaneLayout }
-
-    Text("配列プレビュー（かな面）", style = MaterialTheme.typography.bodyLarge)
-    twelveKey?.let {
-        MiniLayout(
-            title = "12キー（トグル／フリック）",
-            layout = it,
-            selected = kanaPlane == PlaneLayout.TWELVE_KEY,
-        )
-    }
-    qwerty?.let {
-        MiniLayout(
-            title = "QWERTY（ローマ字）",
-            layout = it,
-            selected = kanaPlane == PlaneLayout.QWERTY,
-        )
-    }
-    Text(
-        "枠で囲まれている方が現在のかな面です。切り替えは「入力方式」から",
-        style = MaterialTheme.typography.bodySmall,
-    )
-}
-
-@Composable
-private fun MiniLayout(title: String, layout: KeyboardLayout, selected: Boolean) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun MiniLayout(
+    title: String,
+    layout: KeyboardLayout,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier.clickable { onClick() },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
             if (selected) "$title（使用中）" else title,
             style = MaterialTheme.typography.bodyMedium,
@@ -1028,16 +1173,14 @@ private fun MiniLayout(title: String, layout: KeyboardLayout, selected: Boolean)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .then(
+                .border(
+                    if (selected) 2.dp else 1.dp,
                     if (selected) {
-                        Modifier.border(
-                            2.dp,
-                            MaterialTheme.colorScheme.primary,
-                            RoundedCornerShape(12.dp),
-                        )
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        Modifier
-                    }
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                    RoundedCornerShape(12.dp),
                 )
                 .padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1054,14 +1197,14 @@ private fun MiniLayout(title: String, layout: KeyboardLayout, selected: Boolean)
                         Box(
                             modifier = Modifier
                                 .weight(key.weight)
-                                .height(26.dp)
+                                .height(22.dp)
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(MaterialTheme.colorScheme.surface),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 key.faceLabel,
-                                fontSize = 10.sp,
+                                fontSize = 9.sp,
                                 maxLines = 1,
                                 softWrap = false,
                                 textAlign = TextAlign.Center,
@@ -1076,118 +1219,6 @@ private fun MiniLayout(title: String, layout: KeyboardLayout, selected: Boolean)
         }
     }
 }
-
-/** Fine-grained Japanese input behaviour, Gboard-style. */
-@Composable
-private fun JapaneseInputCard() {
-    val context = LocalContext.current
-    val settings = remember { ImeSettings(context) }
-    var flickThreshold by remember { mutableStateOf(settings.flickThresholdDp) }
-    var spaceBehavior by remember { mutableStateOf(settings.spaceKeyBehavior) }
-    var learning by remember { mutableStateOf(settings.learningEnabled) }
-    var halfWidthSpace by remember { mutableStateOf(settings.halfWidthSpaceAlways) }
-    var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
-    var confirmClearLearning by remember { mutableStateOf(false) }
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("日本語入力", style = MaterialTheme.typography.titleMedium)
-
-            LayoutPreview()
-
-            HorizontalDivider()
-
-            Text(
-                "フリック感度  ${flickThreshold.toInt()}dp",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "方向判定になる移動量。小さいほど敏感で、少し振っただけで方向が決まります",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = flickThreshold,
-                onValueChange = { flickThreshold = it },
-                onValueChangeFinished = { settings.flickThresholdDp = flickThreshold },
-                valueRange = ImeSettings.MIN_FLICK_THRESHOLD_DP..
-                    ImeSettings.MAX_FLICK_THRESHOLD_DP,
-            )
-
-            Text("スペースキーの動作", style = MaterialTheme.typography.bodyLarge)
-            ChoiceButtons(
-                options = listOf(
-                    SpaceKeyBehavior.CONVERT to "変換",
-                    SpaceKeyBehavior.SPACE to "空白を入力",
-                ),
-                selected = spaceBehavior,
-                onSelect = { spaceBehavior = it; settings.spaceKeyBehavior = it },
-            )
-
-            SwitchRow(
-                title = "半角スペース固定",
-                body = "スペースキーで入る空白を、かな面でも常に半角にします。" +
-                    "変換中のスペースは今まで通り変換に使われます",
-                checked = halfWidthSpace,
-                onCheckedChange = {
-                    halfWidthSpace = it
-                    settings.halfWidthSpaceAlways = it
-                },
-            )
-
-            SwitchRow(
-                title = "三状態キーボード",
-                body = "かな／英数／数字の3状態にし、「数字」「?123」で記号面ではなく" +
-                    "数字専用面を開きます。記号は数字面からもう1タップで開けます",
-                checked = threeState,
-                onCheckedChange = {
-                    threeState = it
-                    settings.threeStateKeyboard = it
-                },
-            )
-
-            HorizontalDivider()
-
-            SwitchRow(
-                title = "変換の学習",
-                body = "よく使う変換を覚えて候補の順位に反映します。切ると学習も履歴からの予測も止まります",
-                checked = learning,
-                onCheckedChange = { learning = it; settings.learningEnabled = it },
-            )
-            OutlinedButton(
-                onClick = { confirmClearLearning = true },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("学習データを削除") }
-        }
-    }
-
-    if (confirmClearLearning) {
-        AlertDialog(
-            onDismissRequest = { confirmClearLearning = false },
-            title = { Text("学習データを削除") },
-            text = {
-                Text(
-                    "変換の学習内容を消します。ユーザー辞書は消えません。" +
-                        "エンジンが動いている間は書き戻されてしまうので、" +
-                        "削除はアプリを終了して次に開いたときに反映されます"
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    confirmClearLearning = false
-                    java.io.File(context.filesDir, MozcEngine.CLEAR_LEARNING_FLAG)
-                        .writeText("1")
-                    exitProcess(0)
-                }) { Text("終了して削除") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { confirmClearLearning = false }) {
-                    Text("やめる")
-                }
-            },
-        )
-    }
-}
-
 
 /**
  * Settings that belong to no single plane: key feedback, timing, and the
@@ -1447,6 +1478,34 @@ private fun AppearanceCard() {
     var fontScale by remember { mutableStateOf(settings.keyLabelFontScale) }
     var emojiScale by remember { mutableStateOf(settings.emojiSizeScale) }
 
+    // Bumped whenever the stored image changes so the preview below
+    // re-decodes; hasImage alone does not change on a replace.
+    var imageVersion by remember { mutableStateOf(0) }
+    var cropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // Original picked bytes, kept so "トリミングせず全体を設定" can save
+    // them untouched. Null when re-cropping the already stored image.
+    var cropOriginalBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var cropError by remember { mutableStateOf<String?>(null) }
+
+    fun startCrop(bytes: ByteArray, keepOriginal: Boolean) {
+        val bitmap = decodeBackgroundBitmap(bytes)
+        if (bitmap == null) {
+            cropError = "画像を読み込めませんでした。別の画像を選んでください"
+            return
+        }
+        cropError = null
+        cropOriginalBytes = if (keepOriginal) bytes else null
+        cropBitmap = bitmap
+    }
+
+    fun finishCrop(bytes: ByteArray) {
+        settings.setBackgroundImage(bytes)
+        hasImage = true
+        imageVersion++
+        cropBitmap = null
+        cropOriginalBytes = null
+    }
+
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1456,9 +1515,20 @@ private fun AppearanceCard() {
         val bytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull()
-        if (bytes != null) {
-            settings.setBackgroundImage(bytes)
-            hasImage = true
+        if (bytes == null) {
+            cropError = "画像を読み込めませんでした。別の画像を選んでください"
+        } else {
+            // Not saved yet: the crop editor decides what lands in settings.
+            startCrop(bytes, keepOriginal = true)
+        }
+    }
+
+    val currentBitmap = remember(hasImage, imageVersion) {
+        if (!hasImage) {
+            null
+        } else {
+            runCatching { settings.backgroundImage?.readBytes() }.getOrNull()
+                ?.let { decodeBackgroundBitmap(it, maxPixels = 500_000) }
         }
     }
 
@@ -1489,19 +1559,70 @@ private fun AppearanceCard() {
             HorizontalDivider()
 
             Text("キーボードの背景画像", style = MaterialTheme.typography.bodyLarge)
+            if (hasImage && cropBitmap == null) {
+                currentBitmap?.let { bitmap ->
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "現在の背景画像",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(BACKGROUND_CROP_ASPECT)
+                            .clip(RoundedCornerShape(12.dp)),
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { pickImage.launch(arrayOf("image/*")) },
                     modifier = Modifier.weight(1f),
                 ) { Text(if (hasImage) "変更" else "選択") }
+                if (hasImage) {
+                    OutlinedButton(
+                        onClick = {
+                            val bytes = runCatching {
+                                settings.backgroundImage?.readBytes()
+                            }.getOrNull()
+                            if (bytes == null) {
+                                cropError = "現在の画像を読み込めませんでした"
+                            } else {
+                                startCrop(bytes, keepOriginal = false)
+                            }
+                        },
+                        enabled = cropBitmap == null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("トリミング") }
+                }
                 OutlinedButton(
                     onClick = {
                         settings.clearBackgroundImage()
                         hasImage = false
+                        imageVersion++
                     },
-                    enabled = hasImage,
+                    enabled = hasImage && cropBitmap == null,
                     modifier = Modifier.weight(1f),
                 ) { Text("解除") }
+            }
+            cropError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
+
+            cropBitmap?.let { bitmap ->
+                // Keyed on the bitmap so zoom/position reset for each new
+                // image instead of carrying over from the previous one.
+                key(bitmap) {
+                    BackgroundCropEditor(
+                        bitmap = bitmap,
+                        onConfirm = { bytes -> finishCrop(bytes) },
+                        onUseOriginal = cropOriginalBytes?.let { original ->
+                            { finishCrop(original) }
+                        },
+                        onCancel = {
+                            cropBitmap = null
+                            cropOriginalBytes = null
+                        },
+                    )
+                }
             }
 
             if (hasImage) {
@@ -1566,6 +1687,245 @@ private fun AppearanceCard() {
                     ImeSettings.MAX_EMOJI_SIZE_SCALE,
             )
         }
+    }
+}
+
+/** Keyboard panel is wide and short; crops are cut to roughly its shape. */
+private const val BACKGROUND_CROP_ASPECT = 16f / 6f
+
+/** Widest background worth storing; the panel is narrower than this. */
+private const val MAX_BACKGROUND_WIDTH = 1920
+
+private data class CropRect(val left: Int, val top: Int, val width: Int, val height: Int)
+
+/**
+ * The 16:6 crop window inside an image: the largest such rect, shrunk by
+ * [zoom], centred plus [offsetX]/[offsetY] (-1..1, 0 = centre) of the
+ * slack on each axis. Shared by the preview and the actual cut so what
+ * is shown is exactly what gets saved.
+ */
+private fun backgroundCropRect(
+    imageWidth: Int,
+    imageHeight: Int,
+    zoom: Float,
+    offsetX: Float,
+    offsetY: Float,
+): CropRect {
+    val baseWidth: Float
+    val baseHeight: Float
+    if (imageWidth.toFloat() / imageHeight > BACKGROUND_CROP_ASPECT) {
+        baseHeight = imageHeight.toFloat()
+        baseWidth = baseHeight * BACKGROUND_CROP_ASPECT
+    } else {
+        baseWidth = imageWidth.toFloat()
+        baseHeight = baseWidth / BACKGROUND_CROP_ASPECT
+    }
+    val cropWidth = (baseWidth / zoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+    val cropHeight = (baseHeight / zoom.coerceAtLeast(1f)).coerceAtLeast(1f)
+    val maxShiftX = (imageWidth - cropWidth) / 2f
+    val maxShiftY = (imageHeight - cropHeight) / 2f
+    val width = cropWidth.roundToInt().coerceIn(1, imageWidth)
+    val height = cropHeight.roundToInt().coerceIn(1, imageHeight)
+    val left = (imageWidth / 2f + offsetX.coerceIn(-1f, 1f) * maxShiftX - cropWidth / 2f)
+        .roundToInt().coerceIn(0, imageWidth - width)
+    val top = (imageHeight / 2f + offsetY.coerceIn(-1f, 1f) * maxShiftY - cropHeight / 2f)
+        .roundToInt().coerceIn(0, imageHeight - height)
+    return CropRect(left, top, width, height)
+}
+
+/** Cuts [rect] out of [bitmap] and encodes it as JPEG for storage. */
+private fun cropBackgroundBitmap(bitmap: Bitmap, rect: CropRect): ByteArray {
+    val cropped = Bitmap.createBitmap(bitmap, rect.left, rect.top, rect.width, rect.height)
+    val scaled = if (cropped.width > MAX_BACKGROUND_WIDTH) {
+        Bitmap.createScaledBitmap(
+            cropped,
+            MAX_BACKGROUND_WIDTH,
+            (cropped.height * MAX_BACKGROUND_WIDTH.toFloat() / cropped.width)
+                .roundToInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        cropped
+    }
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
+    return out.toByteArray()
+}
+
+/**
+ * Decodes picked/stored image bytes at a bounded size, honouring EXIF
+ * orientation so a portrait phone photo is not sideways in the editor
+ * (the panel's own decode ignores EXIF, which is exactly why the crop
+ * is baked into the saved pixels here).
+ */
+private fun decodeBackgroundBitmap(bytes: ByteArray, maxPixels: Int = 6_000_000): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while ((bounds.outWidth / (sample * 2)).toLong() *
+        (bounds.outHeight / (sample * 2)) >= maxPixels
+    ) {
+        sample *= 2
+    }
+    val decoded = BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    ) ?: return null
+    return applyExifOrientation(bytes, decoded)
+}
+
+private fun applyExifOrientation(bytes: ByteArray, bitmap: Bitmap): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+        else -> return bitmap
+    }
+    return runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }.getOrDefault(bitmap)
+}
+
+/**
+ * Inline crop editor: 16:6 preview (drag to pan), zoom and position
+ * sliders, confirm saves the cut-out via [onConfirm]. [onUseOriginal]
+ * is only offered for a freshly picked image, not a re-crop.
+ */
+@Composable
+private fun BackgroundCropEditor(
+    bitmap: Bitmap,
+    onConfirm: (ByteArray) -> Unit,
+    onUseOriginal: (() -> Unit)?,
+    onCancel: () -> Unit,
+) {
+    // Explicit state objects: the drag gesture reads/writes them from a
+    // pointerInput lambda that outlives individual recompositions.
+    val zoomState = remember { mutableStateOf(1f) }
+    val offsetXState = remember { mutableStateOf(0f) }
+    val offsetYState = remember { mutableStateOf(0f) }
+    val previewWidthState = remember { mutableStateOf(1) }
+    var zoom by zoomState
+    var offsetX by offsetXState
+    var offsetY by offsetYState
+
+    val rect = backgroundCropRect(bitmap.width, bitmap.height, zoom, offsetX, offsetY)
+    val canShiftX = rect.width < bitmap.width
+    val canShiftY = rect.height < bitmap.height
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("背景画像のトリミング", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "キーボードの横長（16:6）に切り抜きます。" +
+                "プレビューをドラッグするか、スライダーで範囲を調整してください",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(BACKGROUND_CROP_ASPECT)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .onSizeChanged { previewWidthState.value = it.width.coerceAtLeast(1) }
+                .pointerInput(bitmap) {
+                    detectDragGestures { _, dragAmount ->
+                        val current = backgroundCropRect(
+                            bitmap.width, bitmap.height,
+                            zoomState.value, offsetXState.value, offsetYState.value,
+                        )
+                        val maxShiftX = (bitmap.width - current.width) / 2f
+                        val maxShiftY = (bitmap.height - current.height) / 2f
+                        val previewWidth = previewWidthState.value.toFloat()
+                        // Dragging the picture right moves the crop window
+                        // left over it, like panning a photo.
+                        if (maxShiftX > 0f) {
+                            offsetXState.value = (
+                                offsetXState.value -
+                                    dragAmount.x / previewWidth * current.width / maxShiftX
+                                ).coerceIn(-1f, 1f)
+                        }
+                        if (maxShiftY > 0f) {
+                            val previewHeight = previewWidth / BACKGROUND_CROP_ASPECT
+                            offsetYState.value = (
+                                offsetYState.value -
+                                    dragAmount.y / previewHeight * current.height / maxShiftY
+                                ).coerceIn(-1f, 1f)
+                        }
+                    }
+                },
+        ) {
+            drawImage(
+                image = bitmap.asImageBitmap(),
+                srcOffset = IntOffset(rect.left, rect.top),
+                srcSize = IntSize(rect.width, rect.height),
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            )
+        }
+
+        Text(
+            "拡大率  ${"%.1f".format(zoom)}倍",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = zoom,
+            onValueChange = { zoom = it },
+            valueRange = 1f..3f,
+        )
+        Text("左右の位置", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = offsetX,
+            onValueChange = { offsetX = it },
+            valueRange = -1f..1f,
+            enabled = canShiftX,
+        )
+        Text("上下の位置", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = offsetY,
+            onValueChange = { offsetY = it },
+            valueRange = -1f..1f,
+            enabled = canShiftY,
+        )
+        if (!canShiftX && !canShiftY) {
+            Text(
+                "拡大すると位置を動かせるようになります",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
+        Button(
+            onClick = { onConfirm(cropBackgroundBitmap(bitmap, rect)) },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("この範囲で設定") }
+        if (onUseOriginal != null) {
+            OutlinedButton(
+                onClick = onUseOriginal,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("トリミングせず全体を設定") }
+        }
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("キャンセル") }
     }
 }
 

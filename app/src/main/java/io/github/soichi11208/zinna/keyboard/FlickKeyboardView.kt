@@ -363,7 +363,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
             MotionEvent.ACTION_CANCEL -> {
                 cancelRepeat()
-                cancelLongPress()
+                cancelLongPressTimer()
                 activeTouches.clear()
                 invalidate()
             }
@@ -388,7 +388,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         activeTouches.values.forEach { commit(it) }
         activeTouches.clear()
         cancelRepeat()
-        cancelLongPress()
+        cancelLongPressTimer()
 
         val touch = Touch(key, x, y)
         activeTouches[pointerId] = touch
@@ -418,7 +418,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             // Once the finger leaves the centre the key is no longer a hold-to-repeat candidate,
             // and a flick is not a long-press either.
             cancelRepeat()
-            cancelLongPress()
+            cancelLongPressTimer()
             invalidate()
         }
     }
@@ -426,7 +426,7 @@ class FlickKeyboardView @JvmOverloads constructor(
     private fun onPointerUp(pointerId: Int) {
         val touch = activeTouches.remove(pointerId) ?: return
         cancelRepeat()
-        cancelLongPress()
+        cancelLongPressTimer()
         commit(touch)
         invalidate()
     }
@@ -552,14 +552,14 @@ class FlickKeyboardView @JvmOverloads constructor(
         handler.postDelayed(runnable, LONG_PRESS_MS)
     }
 
-    private fun cancelLongPress() {
+    private fun cancelLongPressTimer() {
         longPressRunnable?.let { handler.removeCallbacks(it) }
         longPressRunnable = null
     }
 
     override fun onDetachedFromWindow() {
         cancelRepeat()
-        cancelLongPress()
+        cancelLongPressTimer()
         super.onDetachedFromWindow()
     }
 

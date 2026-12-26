@@ -732,6 +732,7 @@ class ZinnaImeService : InputMethodService() {
             hapticStrength = settings.hapticStrength
             listener = CandidateStripView.OnCandidateSelectedListener(::onCandidateSelected)
             micListener = ::onMicButton
+            micVisible = "voice" in settings.toolbarItems
             menuListener = { showToolbarMenu() }
             voiceCancelListener = { cancelVoiceByUser() }
             voiceToggleMinimizeListener = { toggleVoiceMinimized() }
@@ -1736,7 +1737,58 @@ class ZinnaImeService : InputMethodService() {
         },
         ToolbarItem("undo", UNDO_LABEL, R.drawable.ic_undo) { handleUndo() },
         ToolbarItem("settings", "設定", R.drawable.ic_settings) { openSettings() },
-        ToolbarItem("quick", "クイック設定", R.drawable.ic_quick) { showQuickSettings() },
+        // The old quick-settings panel, dissolved into individual items
+        // so each can be dragged onto the toolbar or left in the menu.
+        // Cycling items show their current value in the menu label.
+        ToolbarItem(
+            "placement",
+            "配置: " + when (settings.keyboardPlacement) {
+                KeyboardPlacement.LEFT -> "左寄せ"
+                KeyboardPlacement.RIGHT -> "右寄せ"
+                KeyboardPlacement.FULL -> "いっぱい"
+            },
+            R.drawable.ic_placement,
+        ) {
+            settings.keyboardPlacement = settings.keyboardPlacement.next()
+            rebuildInputView()
+        },
+        ToolbarItem(
+            "spare",
+            "余りスペース: " + when (settings.spareSpaceMode) {
+                SpareSpaceMode.NONE -> "なし"
+                SpareSpaceMode.CURSOR_PAD -> "カーソルパッド"
+                SpareSpaceMode.CANDIDATES -> "候補の展開表示"
+            },
+            R.drawable.ic_spare,
+        ) {
+            settings.spareSpaceMode = when (settings.spareSpaceMode) {
+                SpareSpaceMode.NONE -> SpareSpaceMode.CURSOR_PAD
+                SpareSpaceMode.CURSOR_PAD -> SpareSpaceMode.CANDIDATES
+                SpareSpaceMode.CANDIDATES -> SpareSpaceMode.NONE
+            }
+            rebuildInputView()
+        },
+        ToolbarItem(
+            "inputmode",
+            "入力方式: " + when (settings.inputMode) {
+                InputMode.TOGGLE -> "トグル"
+                InputMode.FLICK -> "フリック"
+                InputMode.BOTH -> "両方"
+            },
+            R.drawable.ic_input_mode,
+        ) {
+            settings.inputMode = when (settings.inputMode) {
+                InputMode.TOGGLE -> InputMode.FLICK
+                InputMode.FLICK -> InputMode.BOTH
+                InputMode.BOTH -> InputMode.TOGGLE
+            }
+            rebuildInputView()
+        },
+        ToolbarItem(
+            "opacity",
+            "キー不透明度 ${(settings.keyOpacity * 100).toInt()}%",
+            R.drawable.ic_opacity,
+        ) { showOpacityPanel() },
         ToolbarItem("symbols", "記号", R.drawable.ic_symbols) {
             val qwerty = layout?.id?.startsWith("qwerty") == true
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
@@ -1750,9 +1802,10 @@ class ZinnaImeService : InputMethodService() {
             if (secretMode) R.drawable.ic_lock else R.drawable.ic_lock_open,
             selected = secretMode,
         ) { toggleSecretMode() },
-        // No voice item: the round mic button already sits at the strip's
-        // right end, so a toolbar copy only duplicated it. A saved toolbar
-        // list still naming "voice" is skipped by the lookup in showIdleActions.
+        // Voice is a toolbar item rendered at the strip's right end
+        // (the round mic button), not in the icon row; see
+        // showIdleActions. Dragging it to the menu hides the button.
+        ToolbarItem("voice", "音声入力", R.drawable.ic_mic) { onMicButton() },
         ToolbarItem("dictionary", "辞書", R.drawable.ic_dictionary) {
             runCatching {
                 startActivity(
@@ -1811,8 +1864,12 @@ class ZinnaImeService : InputMethodService() {
                 "", iconRes = R.drawable.ic_lock, contentDescription = "学習停止中",
             ) { toggleSecretMode() }
         }
+        // Voice on the toolbar = the round button at the right end;
+        // in the menu, no button. It never joins the icon row.
+        view.micVisible = "voice" in settings.toolbarItems
         val byId = toolbarItems().associateBy { it.id }
         for (id in settings.toolbarItems) {
+            if (id == "voice") continue
             val item = byId[id] ?: continue
             // Icon-only on the strip; the label survives as the spoken name
             // and in the ☰ menu chips, where there is room to read it.
@@ -2179,92 +2236,25 @@ class ZinnaImeService : InputMethodService() {
     }
 
     /**
-     * Quick settings, opened from the ☰ menu: the handful of choices worth
-     * flipping without leaving the keyboard. Every change writes the same
-     * [ImeSettings] the settings screen uses, rebuilds the input view so it
-     * takes effect on the spot, and reopens this panel on the new view —
-     * the settings-change listener alone would only refresh the strip
-     * while an overlay is open, leaving the panel showing stale values.
-     * Voice provider is deliberately not here; it is a set-once choice.
+     * Key-opacity adjustment, opened by its toolbar/menu item: the one
+     * former quick-settings element that needs a slider rather than a
+     * tap-to-cycle. Applied on release so dragging does not rebuild
+     * the keyboard under the ray.
      */
-    private fun showQuickSettings() {
+    private fun showOpacityPanel() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(16))
         }
-        fun label(text: String) = TextView(this).apply {
-            this.text = text
+        val opacityLabel = TextView(this).apply {
+            text = "キー不透明度  ${(settings.keyOpacity * 100).toInt()}%"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
             setTextColor(theme.candidateTextColor)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, dp(12), 0, dp(6))
         }
-        fun chipRow(chips: List<TextView>) = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            chips.forEachIndexed { index, chip ->
-                addView(
-                    chip,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                        .apply {
-                            if (index > 0) leftMargin = dp(8)
-                        },
-                )
-            }
-        }
-
-        // Placement is one cycling button, not three choices: left → right
-        // → full → left, so flipping sides is a single repeated tap.
-        column.addView(label("配置"))
-        val placement = settings.keyboardPlacement
-        column.addView(
-            overlayChip(
-                "配置: " + when (placement) {
-                    KeyboardPlacement.LEFT -> "◀ 左寄せ"
-                    KeyboardPlacement.RIGHT -> "右寄せ ▶"
-                    KeyboardPlacement.FULL -> "↔ いっぱい"
-                } + "（タップで切替）",
-                selected = false,
-            ) {
-                settings.keyboardPlacement = placement.next()
-                rebuildKeepingQuickSettings()
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
-        column.addView(label("余りスペース"))
-        column.addView(chipRow(listOf(
-            SpareSpaceMode.NONE to "なし",
-            SpareSpaceMode.CURSOR_PAD to "カーソルパッド",
-            SpareSpaceMode.CANDIDATES to "候補の展開表示",
-        ).map { (mode, text) ->
-            overlayChip(text, selected = settings.spareSpaceMode == mode) {
-                settings.spareSpaceMode = mode
-                rebuildKeepingQuickSettings()
-            }
-        }))
-
-        column.addView(label("入力方式"))
-        column.addView(chipRow(listOf(
-            InputMode.TOGGLE to "トグル",
-            InputMode.FLICK to "フリック",
-            InputMode.BOTH to "両方",
-        ).map { (mode, text) ->
-            overlayChip(text, selected = settings.inputMode == mode) {
-                settings.inputMode = mode
-                rebuildKeepingQuickSettings()
-            }
-        }))
-
-        val opacityLabel = label(
-            "キー不透明度  ${(settings.keyOpacity * 100).toInt()}%"
-        )
         column.addView(opacityLabel)
         column.addView(SeekBar(this).apply {
-            // 30%–100%, matching ImeSettings' clamp; applied on release so
-            // dragging does not rebuild the keyboard under the ray.
             max = 70
             progress = ((settings.keyOpacity - ImeSettings.MIN_KEY_OPACITY) * 100)
                 .toInt().coerceIn(0, max)
@@ -2279,39 +2269,18 @@ class ZinnaImeService : InputMethodService() {
                 override fun onStopTrackingTouch(bar: SeekBar?) {
                     settings.keyOpacity =
                         ImeSettings.MIN_KEY_OPACITY + (bar?.progress ?: 0) / 100f
-                    rebuildKeepingQuickSettings()
+                    rebuildInputView()
+                    showOpacityPanel()
                 }
             })
         })
-
-        column.addView(label("シークレットモード"))
-        column.addView(
-            overlayChip(
-                if (secretMode) "ON（学習を一時停止中）" else "OFF",
-                selected = secretMode,
-                iconRes = if (secretMode) R.drawable.ic_lock else R.drawable.ic_lock_open,
-            ) {
-                secretMode = !secretMode
-                applyLearningSetting()
-                // Refresh the strip's 🔒 notice behind the panel, then
-                // redraw the panel with the new state.
-                if (!isComposing) showIdleActions()
-                showQuickSettings()
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
-        showOverlay("クイック設定", null, ScrollView(this).apply { addView(column) })
+        showOverlay("キー不透明度", null, ScrollView(this).apply { addView(column) })
     }
 
-    /** Rebuilds the input view for a quick-settings change, panel back up. */
-    private fun rebuildKeepingQuickSettings() {
+    /** Rebuilds the input view after a toolbar-item setting change. */
+    private fun rebuildInputView() {
         setInputView(onCreateInputView())
         if (!isComposing) showIdleActions()
-        showQuickSettings()
     }
 
     private fun showPhrasesPanel() {

@@ -173,6 +173,23 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     /** Told when the mic button at the strip's right end is tapped. */
     var micListener: (() -> Unit)? = null
 
+    /**
+     * Whether the voice item sits on the toolbar. Voice is a toolbar
+     * item like any other, rendered at the strip's right end; dragged
+     * to the menu, the round button goes away and the candidate area
+     * takes its space back.
+     */
+    var micVisible: Boolean = true
+        set(value) {
+            field = value
+            micButton.visibility = if (value) VISIBLE else GONE
+            val density = resources.displayMetrics.density
+            val menuWidth = (56 * density).toInt()
+            val micWidth = if (value) (64 * density).toInt() else (8 * density).toInt()
+            oneLine.setPadding(menuWidth, 0, micWidth, 0)
+            wrapped.setPadding(menuWidth, 0, micWidth, 0)
+        }
+
     /** Told when the menu button at the strip's left end is tapped. */
     var menuListener: (() -> Unit)? = null
 

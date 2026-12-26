@@ -461,13 +461,35 @@ class ImeSettings(context: Context) {
             bumpRevision()
         }
 
-    /** Toolbar item ids shown on the idle strip, in order. See ToolbarItems in the service. */
+    /**
+     * Toolbar item ids shown on the idle strip, in order. See
+     * ToolbarItems in the service. Voice used to be a fixed fixture
+     * outside this list; it is a toolbar item now (rendered at the
+     * strip's right end), so a saved list from before gets it appended
+     * once — after that, dragging it to the menu sticks.
+     */
     var toolbarItems: List<String>
-        get() = prefs.getString(KEY_TOOLBAR_ITEMS, null)
-            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-            ?: DEFAULT_TOOLBAR_ITEMS
+        get() {
+            val saved = prefs.getString(KEY_TOOLBAR_ITEMS, null)
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: return DEFAULT_TOOLBAR_ITEMS
+            if ("voice" !in saved &&
+                !prefs.getBoolean(KEY_TOOLBAR_VOICE_MIGRATED, false)
+            ) {
+                val migrated = saved + "voice"
+                prefs.edit()
+                    .putString(KEY_TOOLBAR_ITEMS, migrated.joinToString(","))
+                    .putBoolean(KEY_TOOLBAR_VOICE_MIGRATED, true)
+                    .apply()
+                return migrated
+            }
+            return saved
+        }
         set(value) {
-            prefs.edit().putString(KEY_TOOLBAR_ITEMS, value.joinToString(",")).apply()
+            prefs.edit()
+                .putString(KEY_TOOLBAR_ITEMS, value.joinToString(","))
+                .putBoolean(KEY_TOOLBAR_VOICE_MIGRATED, true)
+                .apply()
             bumpRevision()
         }
 
@@ -646,11 +668,13 @@ class ImeSettings(context: Context) {
             return List(MAX_ROW_ALIGNMENTS) { RowAlignment.of(names.getOrNull(it)?.trim()) }
         }
         private const val KEY_TOOLBAR_ITEMS = "toolbar_items"
+        private const val KEY_TOOLBAR_VOICE_MIGRATED = "toolbar_voice_migrated"
         private const val KEY_CLIPBOARD_POPUP = "clipboard_popup"
         private const val KEY_VOICE_PROVIDER = "voice_provider"
         private const val KEY_VOICE_MINIMIZED = "voice_minimized"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
-        val DEFAULT_TOOLBAR_ITEMS = listOf("clipboard", "undo", "settings", "symbols")
+        val DEFAULT_TOOLBAR_ITEMS =
+            listOf("clipboard", "undo", "settings", "symbols", "voice")
 
         /** How many picked emoji the panel's 最近 tab remembers. */
         const val MAX_RECENT_EMOJIS = 32

@@ -3,7 +3,6 @@ package io.github.soichi11208.zinna.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
@@ -11,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.os.Build
 import android.os.VibrationEffect
@@ -36,18 +36,18 @@ import io.github.soichi11208.zinna.theme.KeyboardTheme
  * latency on the hottest path in the app.
  */
 /**
- * A chip that draws its own icon.
+ * A chip with an icon beside (or instead of) its label.
  *
- * Two earlier routes failed on the Quest panel, both verified on device:
- * the icon in [android.view.View.foreground] never appeared, and drawing
- * the vector drawable directly in [onDraw] did not appear either — key
- * faces and the round mic background showed with nothing inside them,
- * while glyph labels and compound-drawable icons rendered fine. So the
- * vector is rasterised into a [Bitmap] on a software canvas up front
- * (bitmaps demonstrably render here: clipboard thumbnails, the user's
- * background image) and the bitmap is drawn in [onDraw], centred alone
- * when there is no label and centred as an icon-plus-label group
- * otherwise (the text is shifted by half the icon slot to make room).
+ * The icon is a compound drawable: that is the one route verified to
+ * render on the Quest panel (up to 7ccd45b the toolbar icons showed,
+ * merely off-centre). Three later routes all produced empty key faces
+ * on device — the icon in [android.view.View.foreground], drawing the
+ * vector directly in onDraw, and drawing a pre-rasterised bitmap in
+ * onDraw — so this returns to compound drawables and fixes the
+ * centring instead: drawable padding is zero when there is no label
+ * (TextView centres icon+padding+text as one group, so the padding
+ * was what shoved a lone icon off centre), and a fixed gap when
+ * there is a label.
  */
 @SuppressLint("ViewConstructor")
 class IconChipTextView(context: Context) : TextView(context) {
@@ -55,92 +55,59 @@ class IconChipTextView(context: Context) : TextView(context) {
     /** Drawable resource for the icon, or 0 for none. */
     var iconRes: Int = 0
         set(value) {
-            if (field == value) return
             field = value
-            rebuildIcon()
+            refreshIcon()
         }
 
-    private var iconBitmap: Bitmap? = null
-
-    /** Tint applied to the (white) icon artwork; baked into the bitmap. */
+    /** Tint applied to the (white) icon artwork. */
     var iconTint: Int = 0xFFFFFFFF.toInt()
         set(value) {
-            if (field == value) return
             field = value
-            rebuildIcon()
+            refreshIcon()
         }
 
     /** Icon edge length in dp. */
     var iconSizeDp: Float = 28f
         set(value) {
-            if (field == value) return
             field = value
-            rebuildIcon()
+            refreshIcon()
         }
 
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    /**
-     * Rasterises the current icon resource at twice its display size.
-     * The tint is forced fully opaque: the artwork ships white and the
-     * tint colour is the only colour decision, so a translucent tint
-     * value must not be able to wash the icon out entirely.
-     */
-    private fun rebuildIcon() {
-        iconBitmap = null
-        val res = iconRes
-        if (res != 0) {
-            val drawable = ContextCompat.getDrawable(context, res)?.mutate()
-            if (drawable != null) {
-                val density = resources.displayMetrics.density
-                val size = (iconSizeDp * density * 2).toInt().coerceAtLeast(1)
-                drawable.setTint(iconTint or 0xFF000000.toInt())
-                drawable.alpha = 255
-                drawable.setBounds(0, 0, size, size)
-                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                drawable.draw(Canvas(bitmap))
-                iconBitmap = bitmap
-            }
-        }
-        invalidate()
+    override fun setText(text: CharSequence?, type: BufferType?) {
+        super.setText(text, type)
+        refreshIconPadding()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val bitmap = iconBitmap
-        if (bitmap == null) {
-            super.onDraw(canvas)
+    private fun refreshIconPadding() {
+        compoundDrawablePadding = if (iconRes == 0 || text.isNullOrEmpty()) {
+            0
+        } else {
+            (8 * resources.displayMetrics.density).toInt()
+        }
+    }
+
+    private fun refreshIcon() {
+        val res = iconRes
+        if (res == 0) {
+            setCompoundDrawablesRelative(null, null, null, null)
+            refreshIconPadding()
             return
         }
-        val density = resources.displayMetrics.density
-        val size = (iconSizeDp * density).toInt()
-        val label = text?.toString().orEmpty()
-        if (label.isEmpty()) {
-            super.onDraw(canvas)
-            val left = (width - size) / 2f
-            val top = (height - size) / 2f
-            canvas.drawBitmap(
-                bitmap, null,
-                android.graphics.RectF(left, top, left + size, top + size),
-                iconPaint,
-            )
+        val drawable = ContextCompat.getDrawable(context, res)?.mutate()
+        if (drawable == null) {
+            setCompoundDrawablesRelative(null, null, null, null)
+            refreshIconPadding()
             return
         }
-        val gap = (8 * density).toInt()
-        val textWidth = paint.measureText(label)
-        val groupWidth = size + gap + textWidth
-        val iconLeft = (width - groupWidth) / 2f
-        val iconTop = (height - size) / 2f
-        // TextView centres the label in the whole view; shift it right by
-        // half the icon slot so icon+label centre as one group.
-        canvas.save()
-        canvas.translate((size + gap) / 2f, 0f)
-        super.onDraw(canvas)
-        canvas.restore()
-        canvas.drawBitmap(
-            bitmap, null,
-            android.graphics.RectF(iconLeft, iconTop, iconLeft + size, iconTop + size),
-            iconPaint,
-        )
+        val size = (iconSizeDp * resources.displayMetrics.density).toInt()
+            .coerceAtLeast(1)
+        // Force the tint opaque so a translucent theme colour cannot
+        // wash the icon out entirely.
+        drawable.setTint(iconTint or 0xFF000000.toInt())
+        drawable.alpha = 255
+        drawable.setBounds(0, 0, size, size)
+        setCompoundDrawablesRelative(drawable, null, null, null)
+        refreshIconPadding()
     }
 }
 
@@ -157,6 +124,8 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
      */
     class Action(
         val label: String,
+        /** Toolbar item id, for drag editing; empty for non-toolbar actions. */
+        val id: String = "",
         /** Drawable to sit before the label, or 0 for none. */
         val iconRes: Int = 0,
         /** Spoken name; the toolbar is icon-only, so this carries the label there. */
@@ -229,6 +198,97 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
 
     /** Told when the menu button at the strip's left end is tapped. */
     var menuListener: (() -> Unit)? = null
+
+    /**
+     * Toolbar drag editing, Gboard style: while on, toolbar icons (and
+     * the mic button) can be dragged directly — sideways to reorder,
+     * down into the menu below to take them off the toolbar. The drop
+     * is reported in raw screen coordinates; the service decides what
+     * it means. Taps do nothing in this mode.
+     */
+    var toolbarEditMode: Boolean = false
+
+    /** (toolbar item id, rawX, rawY) for a drag that ended on the strip. */
+    var onToolbarEditDrop: ((String, Float, Float) -> Unit)? = null
+
+    /** This strip's bounds in raw screen coordinates. */
+    fun screenBounds(): android.graphics.Rect {
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        return android.graphics.Rect(loc[0], loc[1], loc[0] + width, loc[1] + height)
+    }
+
+    /**
+     * Toolbar row items as (id, centreX in raw screen coordinates), in
+     * display order. Voice is not here; it is the mic button.
+     */
+    fun toolbarRowCenters(): List<Pair<String, Float>> {
+        if (!showingActions) return emptyList()
+        val result = mutableListOf<Pair<String, Float>>()
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            val action = child.tag as? Action ?: continue
+            if (action.id.isEmpty()) continue
+            val loc = IntArray(2)
+            child.getLocationOnScreen(loc)
+            result += action.id to (loc[0] + child.width / 2f)
+        }
+        return result
+    }
+
+    /**
+     * Makes [view] draggable while [toolbarEditMode] is on. The view
+     * follows the ray by translation; on release it snaps back and the
+     * drop is reported. Returns false from the touch handler when not
+     * editing so ordinary clicks proceed.
+     */
+    private fun installEditDrag(view: android.view.View, id: () -> String?) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragging = false
+        view.setOnTouchListener { v, event ->
+            if (!toolbarEditMode) return@setOnTouchListener false
+            val itemId = id() ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging &&
+                        kotlin.math.hypot(dx, dy) > 12 * resources.displayMetrics.density
+                    ) {
+                        dragging = true
+                        v.alpha = 0.75f
+                        v.bringToFront()
+                    }
+                    if (dragging) {
+                        v.translationX = dx
+                        v.translationY = dy
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
+                    dragging = false
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    v.alpha = 1f
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                        onToolbarEditDrop?.invoke(itemId, event.rawX, event.rawY)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
 
     /** Told when the voice bar's cancel (discard) button is tapped. */
     var voiceCancelListener: (() -> Unit)? = null
@@ -629,6 +689,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
     private val waveformView = WaveformView(context).apply { visibility = GONE }
 
     init {
+        installEditDrag(micButton) { "voice" }
         val micWidth = (64 * resources.displayMetrics.density).toInt()
         val menuWidth = (56 * resources.displayMetrics.density).toInt()
         // Transparent so the panel behind — colour or the user's background image — shows through.
@@ -889,7 +950,6 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
                     iconRes = action.iconRes
                 }
             }
-            view.compoundDrawablePadding = 0
             view.gravity = Gravity.CENTER
             // A key face of its own — key colour (opacity included), key
             // corner radius — with margins so the icons breathe.
@@ -963,6 +1023,7 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         gravity = Gravity.CENTER
         isSingleLine = true
         applyTheme(this)
+        installEditDrag(this) { (tag as? Action)?.id?.takeIf { it.isNotEmpty() } }
         setOnClickListener { clicked ->
             // Picking a candidate commits text just as a keypress does, so it gets the same
             // confirmation. Without it the strip is the one part of the keyboard that feels
@@ -985,8 +1046,9 @@ class CandidateStripView(context: Context) : FrameLayout(context) {
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         view.setTextColor(theme.candidateTextColor)
         view.setPadding(padding, padding / 2, padding, padding / 2)
-        view.compoundDrawablePadding = padding / 2
         // The icons ship white so they can take the text colour, whatever the theme sets it to.
+        // Compound drawable padding is the chip's own business (it depends
+        // on whether a label is present); do not overwrite it here.
         view.compoundDrawableTintList = ColorStateList.valueOf(theme.candidateTextColor)
         (view as? IconChipTextView)?.iconTint = theme.candidateTextColor
     }

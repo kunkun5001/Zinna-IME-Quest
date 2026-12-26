@@ -55,7 +55,6 @@ import io.github.soichi11208.zinna.R
 import io.github.soichi11208.zinna.keyboard.CandidateStripView
 import io.github.soichi11208.zinna.keyboard.IconChipTextView
 import io.github.soichi11208.zinna.keyboard.InputFieldView
-import io.github.soichi11208.zinna.keyboard.ToolbarEditView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
@@ -750,6 +749,8 @@ class ZinnaImeService : InputMethodService() {
             micListener = ::onMicButton
             micVisible = "voice" in settings.toolbarItems
             menuListener = { showToolbarMenu() }
+            toolbarEditMode = menuEditMode
+            onToolbarEditDrop = { id, rawX, rawY -> onToolbarStripDrop(id, rawX, rawY) }
             voiceCancelListener = { cancelVoiceByUser() }
             voiceToggleMinimizeListener = { toggleVoiceMinimized() }
             voiceSettingsListener = { openVoiceSettings() }
@@ -1898,6 +1899,7 @@ class ZinnaImeService : InputMethodService() {
             // and in the ☰ menu chips, where there is room to read it.
             actions += CandidateStripView.Action(
                 label = "",
+                id = item.id,
                 iconRes = item.iconRes,
                 contentDescription = item.label,
             ) { item.run() }
@@ -2169,6 +2171,12 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun closeOverlay() {
+        toolbarMenuOpen = false
+        if (menuEditMode) {
+            menuEditMode = false
+            candidateView?.toolbarEditMode = false
+            if (!isComposing) showIdleActions()
+        }
         if (!overlayOpen) return
         overlayOpen = false
         overlayView?.visibility = View.GONE
@@ -2216,34 +2224,52 @@ class ZinnaImeService : InputMethodService() {
      */
     private var menuEditMode = false
 
+    /** True while the ☰ menu overlay is the one on show. */
+    private var toolbarMenuOpen = false
+
+    /** Items that cycle a setting in place; the menu stays open for them. */
+    private val toggleItemIds = setOf("placement", "spare", "inputmode", "secret")
+
     private fun showToolbarMenu() {
+        toolbarMenuOpen = true
+        candidateView?.toolbarEditMode = menuEditMode
         val pencil = overlayChip(
             if (menuEditMode) "編集中" else "編集", menuEditMode,
             iconRes = R.drawable.ic_pencil,
         ) {
             menuEditMode = !menuEditMode
+            candidateView?.toolbarEditMode = menuEditMode
             if (!isComposing) showIdleActions()
             showToolbarMenu()
         }
         if (menuEditMode) {
-            val editor = ToolbarEditView(
-                this,
-                items = toolbarItems().map {
-                    ToolbarEditView.Item(it.id, it.label, it.iconRes)
-                },
-                initialToolbarIds = settings.toolbarItems,
-                theme = theme,
-            ) { ids ->
-                settings.toolbarItems = ids
-                // Reflect edits on the strip behind the menu right away;
-                // waiting for the keyboard to close made the edit look
-                // like it did nothing.
-                if (!isComposing) showIdleActions()
+            // Direct drag editing, Gboard style: the menu below holds
+            // only what is NOT on the toolbar. Drag a chip up onto the
+            // actual toolbar strip above to put it there; drag a
+            // toolbar icon sideways to reorder or down into this menu
+            // to take it off. No separate zone copy of the toolbar.
+            val menuItems = toolbarItems().filter { it.id !in settings.toolbarItems }
+            val hint = TextView(this).apply {
+                text = "項目を上のツールバーへドラッグ。ツールバーのアイコンは横ドラッグで並び替え、下へドラッグでメニューへ戻ります"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp - 2)
+                setTextColor(theme.candidateTextColor)
+                setPadding(dp(16), dp(8), dp(16), dp(4))
             }
-            showOverlay(
-                "メニュー", pencil,
-                ScrollView(this).apply { addView(editor) },
-            )
+            val chips = menuItems.map { item ->
+                overlayChip(item.label, item.selected, iconRes = item.iconRes) { }
+                    .also { chip -> installMenuChipDrag(chip, item.id) }
+            }
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(hint)
+                addView(
+                    chipGrid(chips),
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                    ),
+                )
+            }
+            showOverlay("メニュー", pencil, column)
             return
         }
         val chips = toolbarItems().map { item ->
@@ -2251,11 +2277,136 @@ class ZinnaImeService : InputMethodService() {
                 item.label, item.selected,
                 iconRes = item.iconRes,
             ) {
-                closeOverlay()
-                item.run()
+                if (item.id in toggleItemIds) {
+                    // Cycling a setting must not slam the menu shut:
+                    // run it, then re-show the menu so the label's
+                    // current value updates in place. Some toggles
+                    // rebuild the whole input view; re-showing after
+                    // that lands the menu on the new views.
+                    item.run()
+                    if (toolbarMenuOpen) showToolbarMenu()
+                } else {
+                    closeOverlay()
+                    item.run()
+                }
             }
         }
         showOverlay("メニュー", pencil, chipGrid(chips))
+    }
+
+    /**
+     * Drag handling for a menu chip in edit mode: the chip follows the
+     * ray, and dropping it on the toolbar strip above adds the item
+     * there at the drop position. Dropping anywhere else leaves it in
+     * the menu.
+     */
+    private fun installMenuChipDrag(chip: TextView, itemId: String) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragging = false
+        chip.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging &&
+                        kotlin.math.hypot(dx, dy) >
+                        12 * resources.displayMetrics.density
+                    ) {
+                        dragging = true
+                        v.alpha = 0.8f
+                        v.bringToFront()
+                    }
+                    if (dragging) {
+                        v.translationX = dx
+                        v.translationY = dy
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
+                    dragging = false
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    v.alpha = 1f
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (wasDragging &&
+                        event.actionMasked == android.view.MotionEvent.ACTION_UP
+                    ) {
+                        onMenuChipDrop(itemId, event.rawX, event.rawY)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** Insertion index in the stored toolbar list for a drop at [rawX]. */
+    private fun toolbarInsertIndex(rawX: Float, excludingId: String?): Int {
+        val centers = candidateView?.toolbarRowCenters().orEmpty()
+            .filter { it.first != excludingId }
+        val rowIndex = centers.indexOfFirst { rawX < it.second }
+            .let { if (it < 0) centers.size else it }
+        // Map the row position back into the stored list, which may
+        // also hold voice (rendered as the mic button, not in the row).
+        val stored = settings.toolbarItems.filter { it != excludingId }
+        if (rowIndex >= centers.size) {
+            // Past the last row icon: append, but keep voice at the end
+            // so the mic stays the rightmost thing conceptually.
+            val voiceAt = stored.indexOf("voice")
+            return if (voiceAt >= 0) voiceAt else stored.size
+        }
+        val anchorId = centers[rowIndex].first
+        val anchorAt = stored.indexOf(anchorId)
+        return if (anchorAt >= 0) anchorAt else stored.size
+    }
+
+    private fun onMenuChipDrop(itemId: String, rawX: Float, rawY: Float) {
+        val strip = candidateView ?: return
+        val bounds = strip.screenBounds()
+        // The strip sits directly above the overlay; allow a little
+        // slack below it so aiming at its bottom edge still counts.
+        if (rawY > bounds.bottom + dp(24)) return
+        if (itemId in settings.toolbarItems) return
+        val ids = settings.toolbarItems.toMutableList()
+        if (itemId == "voice") {
+            ids += itemId
+        } else {
+            ids.add(toolbarInsertIndex(rawX, excludingId = null), itemId)
+        }
+        settings.toolbarItems = ids
+        if (!isComposing) showIdleActions()
+        showToolbarMenu()
+    }
+
+    /**
+     * A toolbar icon (or the mic button) was dragged on the strip:
+     * below the strip means back to the menu, sideways means reorder.
+     */
+    private fun onToolbarStripDrop(itemId: String, rawX: Float, rawY: Float) {
+        val strip = candidateView ?: return
+        val bounds = strip.screenBounds()
+        if (rawY > bounds.bottom + dp(24)) {
+            settings.toolbarItems = settings.toolbarItems.filter { it != itemId }
+        } else if (itemId != "voice") {
+            val rest = settings.toolbarItems.filter { it != itemId }
+            val index = toolbarInsertIndex(rawX, excludingId = itemId)
+            settings.toolbarItems =
+                rest.toMutableList().apply { add(index.coerceIn(0, size), itemId) }
+        } else {
+            return
+        }
+        if (!isComposing) showIdleActions()
+        if (toolbarMenuOpen) showToolbarMenu()
     }
 
     /**

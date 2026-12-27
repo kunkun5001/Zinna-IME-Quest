@@ -41,6 +41,18 @@ fun toggleCycleLabels(spec: KeySpec): List<String> {
 }
 
 /**
+ * The single character a toggle press preview shows: the cycle
+ * position this press lands on, so repeated presses walk the
+ * preview あ→い→う→え→お one character at a time. Pure so the
+ * rule is testable off-device.
+ */
+fun togglePreviewLabel(spec: KeySpec, index: Int): String? {
+    val labels = toggleCycleLabels(spec)
+    if (labels.isEmpty()) return null
+    return labels[index.coerceIn(0, labels.lastIndex)]
+}
+
+/**
  * Toggle cycle index for a press: advances when the same key is
  * pressed again inside the settle window, restarts otherwise.
  * A zero [delayMs] means the cycle never settles by time, so any
@@ -491,9 +503,10 @@ class FlickKeyboardView @JvmOverloads constructor(
 
         // Press previews, separate by plane family: qwerty shows
         // the letter being pressed (the symbol long-press above
-        // replaces it once it fires); a toggle key shows its cycle
-        // with the position this press lands on. Flick planes keep
-        // the flick guide below.
+        // replaces it once it fires); a toggle key shows the one
+        // character this press lands on, walking the cycle as the
+        // key is pressed again. Flick planes keep the flick guide
+        // below.
         for (touch in activeTouches.values) {
             if (touch.longPressPreview != null) continue
             when {
@@ -574,21 +587,21 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     /**
-     * Toggle press preview: the key's whole cycle in a small row
-     * above the key, current position lit. Without it a repeated
-     * press gave no sign which character the cycle had reached
-     * until after release — the flick guide never spoke for
-     * toggle. Sized in fixed dp, NOT from the key: 12-key keys
-     * are huge on Quest, and key-proportional cells made the
-     * five-cell strip swallow the panel.
+     * Toggle press preview: just the one character this press
+     * lands on, enlarged above the key like the qwerty press
+     * preview. Pressing the same key again walks it through the
+     * cycle (あ→い→う→え→お), so the preview itself is the sign
+     * of where the cycle has reached. The whole cycle in a row
+     * was tried and dropped: even shrunk to a small strip it
+     * read as clutter next to the key. Sized in fixed dp, NOT
+     * from the key: 12-key keys are huge on Quest, and a
+     * key-sized bubble would swallow the row above.
      */
     private fun drawTogglePreview(canvas: Canvas, touch: Touch, radius: Float) {
-        val labels = toggleCycleLabels(touch.key.spec)
-        if (labels.isEmpty()) return
+        val label = togglePreviewLabel(touch.key.spec, touch.toggleIndex) ?: return
         val density = resources.displayMetrics.density
         val bounds = touch.key.bounds
-        val cellW = TOGGLE_PREVIEW_CELL_DP * density
-        val w = cellW * labels.size
+        val w = TOGGLE_PREVIEW_WIDTH_DP * density
         val h = TOGGLE_PREVIEW_HEIGHT_DP * density
         previewRect.set(
             bounds.centerX() - w / 2f, bounds.top - h - 6f * density,
@@ -597,35 +610,17 @@ class FlickKeyboardView @JvmOverloads constructor(
         clampIntoView(previewRect)
         guideBackgroundPaint.alpha = 255
         canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
-        // The label-size setting can reach 200%; the compact
-        // strip caps its glyphs so they stay inside their cells.
+        // The label-size setting can reach 200%; cap the glyph
+        // so it stays inside the fixed-size bubble.
         val savedSize = guideLabelPaint.textSize
         guideLabelPaint.textSize = minOf(
-            savedSize,
+            savedSize * 1.5f,
             TOGGLE_PREVIEW_TEXT_SP * resources.displayMetrics.scaledDensity,
         )
-        val current = touch.toggleIndex.coerceIn(0, labels.lastIndex)
-        for ((index, label) in labels.withIndex()) {
-            val cellLeft = previewRect.left + cellW * index
-            if (index == current) {
-                overlayPaint.alpha = 255
-                canvas.drawRoundRect(
-                    RectF(
-                        cellLeft + 3f * density, previewRect.top + 3f * density,
-                        cellLeft + cellW - 3f * density, previewRect.bottom - 3f * density,
-                    ),
-                    radius * 0.8f, radius * 0.8f, overlayPaint,
-                )
-            }
-            guideLabelPaint.color = if (index == current) {
-                theme.flickGuideSelectedLabelColor
-            } else {
-                theme.flickGuideLabelColor
-            }
-            val baseline = previewRect.centerY() -
-                (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
-            canvas.drawText(label, cellLeft + cellW / 2f, baseline, guideLabelPaint)
-        }
+        guideLabelPaint.color = theme.flickGuideSelectedLabelColor
+        val baseline = previewRect.centerY() -
+            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+        canvas.drawText(label, previewRect.centerX(), baseline, guideLabelPaint)
         guideLabelPaint.textSize = savedSize
     }
 
@@ -1176,9 +1171,9 @@ class FlickKeyboardView @JvmOverloads constructor(
         private const val RING_ALPHA = 190f
         private const val RING_WIDTH_DP = 2.5f
 
-        /** Compact toggle-cycle preview strip, fixed dp (see drawTogglePreview). */
-        private const val TOGGLE_PREVIEW_CELL_DP = 34f
-        private const val TOGGLE_PREVIEW_HEIGHT_DP = 42f
-        private const val TOGGLE_PREVIEW_TEXT_SP = 19f
+        /** Single-character toggle preview bubble, fixed dp (see drawTogglePreview). */
+        private const val TOGGLE_PREVIEW_WIDTH_DP = 76f
+        private const val TOGGLE_PREVIEW_HEIGHT_DP = 68f
+        private const val TOGGLE_PREVIEW_TEXT_SP = 36f
     }
 }

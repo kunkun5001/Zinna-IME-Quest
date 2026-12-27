@@ -44,6 +44,25 @@ class TogglePreviewTest {
     }
 
     @Test
+    fun previewLabelIsTheOneCharacterThisPressLandsOn() {
+        val a = key("あ", "い", "う", "え", "お")
+        // Repeated presses walk the preview one character at a time.
+        assertEquals(
+            listOf("あ", "い", "う", "え", "お"),
+            (0..4).map { togglePreviewLabel(a, it) },
+        )
+        // Out-of-range indexes clamp instead of crashing.
+        assertEquals("あ", togglePreviewLabel(a, -1))
+        assertEquals("お", togglePreviewLabel(a, 99))
+        // The や cycle skips the brackets here too.
+        val ya = key("や", "（", "ゆ", "）", "よ")
+        assertEquals(
+            listOf("や", "ゆ", "よ"),
+            (0..2).map { togglePreviewLabel(ya, it) },
+        )
+    }
+
+    @Test
     fun indexAdvancesWithinWindowAndWraps() {
         assertEquals(0, nextToggleIndex(false, 0, 1000, -1, 5))
         assertEquals(1, nextToggleIndex(true, 300, 1000, 0, 5))

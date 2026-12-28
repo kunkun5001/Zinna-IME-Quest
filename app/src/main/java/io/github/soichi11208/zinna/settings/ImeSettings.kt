@@ -9,6 +9,9 @@ import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
+import io.github.soichi11208.zinna.theme.CustomTheme
+import io.github.soichi11208.zinna.theme.CustomThemeStore
+import io.github.soichi11208.zinna.theme.KeyboardTheme
 import java.io.File
 
 /**
@@ -29,6 +32,10 @@ class ImeSettings(context: Context) {
 
     private val backgroundDir = File(context.applicationContext.filesDir, BACKGROUND_DIR)
 
+    private val customThemeStore = CustomThemeStore(
+        File(context.applicationContext.filesDir, CUSTOM_THEMES_DIR)
+    )
+
     init {
         // Earlier experimental builds extracted a large model outside the APK. Removing the
         // feature must also reclaim that private cache when an installed copy is upgraded.
@@ -45,12 +52,19 @@ class ImeSettings(context: Context) {
     /** Forces a true-black panel. On OLED those pixels are switched off entirely. */
     var pureBlack: Boolean
         get() = prefs.getBoolean(KEY_PURE_BLACK, false)
-        set(value) = prefs.edit().putBoolean(KEY_PURE_BLACK, value).apply()
+        set(value) {
+            prefs.edit().putBoolean(KEY_PURE_BLACK, value).apply()
+            syncActiveCustomTheme { it.copy(pureBlack = value) }
+        }
 
     /** How strongly the background image shows through, 0f–1f. */
     var backgroundOpacity: Float
         get() = prefs.getFloat(KEY_BACKGROUND_OPACITY, DEFAULT_BACKGROUND_OPACITY)
-        set(value) = prefs.edit().putFloat(KEY_BACKGROUND_OPACITY, value.coerceIn(0f, 1f)).apply()
+        set(value) {
+            val coerced = value.coerceIn(0f, 1f)
+            prefs.edit().putFloat(KEY_BACKGROUND_OPACITY, coerced).apply()
+            syncActiveCustomTheme { it.copy(backgroundOpacity = coerced) }
+        }
 
     /**
      * How opaque the key faces are, multiplied into the theme's key colours.
@@ -63,7 +77,9 @@ class ImeSettings(context: Context) {
     var keyOpacity: Float
         get() = coerceKeyOpacity(prefs.getFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY))
         set(value) {
-            prefs.edit().putFloat(KEY_KEY_OPACITY, coerceKeyOpacity(value)).apply()
+            val coerced = coerceKeyOpacity(value)
+            prefs.edit().putFloat(KEY_KEY_OPACITY, coerced).apply()
+            syncActiveCustomTheme { it.copy(keyOpacity = coerced) }
             bumpRevision()
         }
 
@@ -81,9 +97,11 @@ class ImeSettings(context: Context) {
             prefs.getFloat(KEY_CANDIDATE_STRIP_OPACITY, DEFAULT_CANDIDATE_STRIP_OPACITY)
         )
         set(value) {
+            val coerced = coerceCandidateStripOpacity(value)
             prefs.edit()
-                .putFloat(KEY_CANDIDATE_STRIP_OPACITY, coerceCandidateStripOpacity(value))
+                .putFloat(KEY_CANDIDATE_STRIP_OPACITY, coerced)
                 .apply()
+            syncActiveCustomTheme { it.copy(candidateStripOpacity = coerced) }
             bumpRevision()
         }
 
@@ -638,12 +656,179 @@ class ImeSettings(context: Context) {
     fun setBackgroundImage(bytes: ByteArray) {
         backgroundDir.mkdirs()
         File(backgroundDir, BACKGROUND_FILE).writeBytes(bytes)
+        activeCustomTheme()?.let { customThemeStore.setBackgroundImage(it.id, bytes) }
         bumpRevision()
     }
 
     fun clearBackgroundImage() {
         File(backgroundDir, BACKGROUND_FILE).delete()
+        activeCustomTheme()?.let { customThemeStore.clearBackgroundImage(it.id) }
         bumpRevision()
+    }
+
+    // ---- Custom themes -------------------------------------------------
+    //
+    // A custom theme is the whole look in one record: colours,
+    // wallpaper, opacities (see CustomTheme). The live values above
+    // (keyOpacity, backgroundImage, ...) remain what the IME actually
+    // reads; applying a theme writes them all at once, and editing
+    // any of them while a custom theme is active writes through into
+    // that theme's record, so the saved theme always matches what is
+    // on screen. Presets (Nebia / Light) are not records — selecting
+    // one just resets the live values and remembers the choice, and
+    // editing from there diverges until it is saved as a custom theme.
+
+    /** Active theme id: a custom theme id, a preset id, or null pre-migration. */
+    val activeThemeId: String?
+        get() = prefs.getString(KEY_ACTIVE_THEME, null)
+
+    fun customThemes(): List<CustomTheme> = customThemeStore.list()
+
+    fun activeCustomTheme(): CustomTheme? =
+        activeThemeId?.takeIf { it.startsWith(CUSTOM_THEME_ID_PREFIX) }
+            ?.let { customThemeStore.load(it) }
+
+    /** Colours currently in force, for snapshotting or editing. */
+    fun currentKeyboardTheme(fallback: KeyboardTheme): KeyboardTheme =
+        activeCustomTheme()?.theme
+            ?: when (activeThemeId) {
+                PRESET_NEBIA_ID -> KeyboardTheme.Nebia
+                PRESET_LIGHT_ID -> KeyboardTheme.Light
+                else -> fallback
+            }
+
+    /**
+     * First-run migration: the look already on screen (colours from
+     * [baseTheme], wallpaper, opacities) becomes a custom theme and
+     * stays active, so upgrading changes nothing visually and the
+     * current look is preserved as an editable, duplicable record.
+     */
+    fun ensureCustomThemeMigrated(baseTheme: KeyboardTheme) {
+        if (prefs.getBoolean(KEY_CUSTOM_THEMES_MIGRATED, false)) return
+        prefs.edit().putBoolean(KEY_CUSTOM_THEMES_MIGRATED, true).apply()
+        if (customThemeStore.list().isNotEmpty()) return
+        val migrated = snapshotCurrentTheme("マイテーマ", baseTheme)
+        customThemeStore.save(migrated)
+        backgroundImage?.let {
+            customThemeStore.setBackgroundImage(migrated.id, it.readBytes())
+        }
+        // No revision bump: the values are the ones already on
+        // screen, and migration can run mid input-view build.
+        applyCustomTheme(migrated, bumpRevision = false)
+    }
+
+    /** Saves the current look as a new custom theme (not applied). */
+    fun createCustomThemeFromCurrent(name: String, baseTheme: KeyboardTheme): CustomTheme {
+        val created = snapshotCurrentTheme(name, baseTheme)
+        customThemeStore.save(created)
+        backgroundImage?.let {
+            customThemeStore.setBackgroundImage(created.id, it.readBytes())
+        }
+        return created
+    }
+
+    private fun snapshotCurrentTheme(name: String, baseTheme: KeyboardTheme): CustomTheme {
+        val now = System.currentTimeMillis()
+        return CustomTheme(
+            id = CustomThemeStore.newId(now, (now % 100000).toInt()),
+            name = name,
+            theme = currentKeyboardTheme(baseTheme).copy(id = "custom", label = name),
+            keyOpacity = keyOpacity,
+            candidateStripOpacity = candidateStripOpacity,
+            backgroundOpacity = backgroundOpacity,
+            pureBlack = pureBlack,
+            createdAtMs = now,
+        )
+    }
+
+    /** Applies [theme] wholesale: colours, wallpaper and opacities together. */
+    fun applyCustomTheme(theme: CustomTheme, bumpRevision: Boolean = true) {
+        val stored = customThemeStore.load(theme.id) ?: theme
+        prefs.edit()
+            .putString(KEY_ACTIVE_THEME, stored.id)
+            .putFloat(KEY_KEY_OPACITY, stored.keyOpacity)
+            .putFloat(KEY_CANDIDATE_STRIP_OPACITY, stored.candidateStripOpacity)
+            .putFloat(KEY_BACKGROUND_OPACITY, stored.backgroundOpacity)
+            .putBoolean(KEY_PURE_BLACK, stored.pureBlack)
+            .apply()
+        val image = customThemeStore.backgroundImage(stored.id)
+        if (image != null) {
+            backgroundDir.mkdirs()
+            File(backgroundDir, BACKGROUND_FILE).writeBytes(image.readBytes())
+        } else {
+            File(backgroundDir, BACKGROUND_FILE).delete()
+        }
+        if (bumpRevision) bumpRevision()
+    }
+
+    /** Applies a bundled preset, resetting opacities and wallpaper. */
+    fun applyPresetTheme(presetId: String) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_THEME, presetId)
+            .putFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY)
+            .putFloat(KEY_CANDIDATE_STRIP_OPACITY, DEFAULT_CANDIDATE_STRIP_OPACITY)
+            .putFloat(KEY_BACKGROUND_OPACITY, DEFAULT_BACKGROUND_OPACITY)
+            .putBoolean(KEY_PURE_BLACK, false)
+            .apply()
+        File(backgroundDir, BACKGROUND_FILE).delete()
+        bumpRevision()
+    }
+
+    /** Saves a preset as an editable custom theme (not applied). */
+    fun createCustomThemeFromPreset(presetId: String): CustomTheme {
+        val preset = if (presetId == PRESET_LIGHT_ID) {
+            KeyboardTheme.Light
+        } else {
+            KeyboardTheme.Nebia
+        }
+        val now = System.currentTimeMillis()
+        val created = CustomTheme(
+            id = CustomThemeStore.newId(now, (now % 100000).toInt() + 2),
+            name = preset.label + " カスタム",
+            theme = preset.copy(id = "custom", label = preset.label + " カスタム"),
+            keyOpacity = DEFAULT_KEY_OPACITY,
+            candidateStripOpacity = DEFAULT_CANDIDATE_STRIP_OPACITY,
+            backgroundOpacity = DEFAULT_BACKGROUND_OPACITY,
+            pureBlack = false,
+            createdAtMs = now,
+        )
+        customThemeStore.save(created)
+        return created
+    }
+
+    fun duplicateCustomTheme(source: CustomTheme): CustomTheme {
+        val now = System.currentTimeMillis()
+        return customThemeStore.duplicate(
+            source,
+            CustomThemeStore.newId(now, (now % 100000).toInt() + 1),
+            source.name + " のコピー",
+            now,
+        )
+    }
+
+    fun renameCustomTheme(id: String, name: String) {
+        updateCustomTheme(id) { it.copy(name = name.ifBlank { it.name }) }
+    }
+
+    /** Edits a theme record; editing the active one rebuilds the IME. */
+    fun updateCustomTheme(id: String, transform: (CustomTheme) -> CustomTheme) {
+        val current = customThemeStore.load(id) ?: return
+        customThemeStore.save(transform(current))
+        if (activeThemeId == id) bumpRevision()
+    }
+
+    fun deleteCustomTheme(id: String) {
+        val wasActive = activeThemeId == id
+        customThemeStore.delete(id)
+        if (wasActive) applyPresetTheme(PRESET_NEBIA_ID)
+    }
+
+    fun customThemeBackground(id: String): File? =
+        customThemeStore.backgroundImage(id)
+
+    private fun syncActiveCustomTheme(transform: (CustomTheme) -> CustomTheme) {
+        val active = activeCustomTheme() ?: return
+        customThemeStore.save(transform(active))
     }
 
     /**
@@ -688,6 +873,12 @@ class ImeSettings(context: Context) {
         private const val KEY_KEY_ANIMATION = "key_animation_enabled"
         private const val KEY_REVISION = "revision"
         const val BACKGROUND_DIR = "backgrounds"
+        const val CUSTOM_THEMES_DIR = "custom_themes"
+        const val CUSTOM_THEME_ID_PREFIX = "custom-"
+        const val PRESET_NEBIA_ID = "preset_nebia"
+        const val PRESET_LIGHT_ID = "preset_light"
+        private const val KEY_ACTIVE_THEME = "active_theme_id"
+        private const val KEY_CUSTOM_THEMES_MIGRATED = "custom_themes_migrated"
         private const val BACKGROUND_FILE = "keyboard_background"
         private const val KEY_WIDTH_SCALE = "keyboard_width_scale"
         private const val KEY_KEYBOARD_STYLE = "keyboard_style"

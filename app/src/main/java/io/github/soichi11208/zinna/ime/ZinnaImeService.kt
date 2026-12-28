@@ -944,7 +944,8 @@ class ZinnaImeService : InputMethodService() {
 
 
     /**
-     * The Nebia look unless the user has dropped a theme file in.
+     * The active custom theme's colours, a preset's, or — before
+     * migration — a dropped-in theme file / the Nebia look.
      *
      * A user override wins because they asked for it explicitly. Otherwise this fork defaults
      * to its own black-and-purple theme with Quest-sized keys rather than the system palette:
@@ -952,8 +953,12 @@ class ZinnaImeService : InputMethodService() {
      * metrics were the thing being replaced.
      */
     private fun resolveTheme(): KeyboardTheme {
-        val base = repository.loadTheme(MaterialYouTheme.ID)
+        val legacy = repository.loadTheme(MaterialYouTheme.ID)
             ?: KeyboardTheme.Nebia
+        // First run after custom themes landed: the current look
+        // becomes an active custom theme, unchanged on screen.
+        settings.ensureCustomThemeMigrated(legacy)
+        val base = settings.currentKeyboardTheme(legacy)
         val sized = base.copy(keyHeightDp = base.keyHeightDp * ImeSettings.FIXED_KEY_HEIGHT_SCALE)
         val coloured = if (settings.pureBlack) sized.asPureBlack() else sized
         return coloured.withKeyOpacity(settings.keyOpacity)

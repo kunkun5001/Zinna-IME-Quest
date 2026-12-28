@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -58,7 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -81,7 +85,12 @@ import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
 import io.github.soichi11208.zinna.mozc.UserDictionary
+import io.github.soichi11208.zinna.theme.CustomTheme
+import io.github.soichi11208.zinna.theme.KeyboardTheme
+import io.github.soichi11208.zinna.theme.MaterialYouTheme
+import io.github.soichi11208.zinna.theme.ThemeColorSlot
 import io.github.soichi11208.zinna.theme.ZinnaTheme
+import io.github.soichi11208.zinna.theme.suggestPaletteColors
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
@@ -228,7 +237,7 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
     COMMON("共通", "入力音、振動、長押し、候補バー、入力欄表示"),
     QWERTY("QWERTY", "数字行、長押し記号、自動大文字化"),
     VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
-    APPEARANCE("外観", "背景画像とトリミング、キー不透明度"),
+    APPEARANCE("外観", "カスタムテーマ、背景画像、キー不透明度"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
     DICTIONARY("辞書・学習", "ユーザー辞書、テキストショートカット"),
     BACKUP("バックアップ", "プロフィールの書き出し／読み込み"),
@@ -1452,10 +1461,34 @@ private fun AppearanceCard() {
     var hasImage by remember { mutableStateOf(settings.backgroundImage != null) }
     var fontScale by remember { mutableStateOf(settings.keyLabelFontScale) }
     var emojiScale by remember { mutableStateOf(settings.emojiSizeScale) }
+    var imageVersion by remember { mutableStateOf(0) }
+
+    // Custom themes: migration turns the current look into an active
+    // custom theme on first open, so nothing changes visually.
+    val themeRepository = remember { LayoutRepository(context) }
+    val legacyBaseTheme = remember {
+        themeRepository.loadTheme(MaterialYouTheme.ID) ?: KeyboardTheme.Nebia
+    }
+    remember { settings.ensureCustomThemeMigrated(legacyBaseTheme) }
+    var themesVersion by remember { mutableStateOf(0) }
+    var activeThemeId by remember { mutableStateOf(settings.activeThemeId) }
+    var editingThemeId by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<CustomTheme?>(null) }
+
+    fun refreshAfterThemeChange() {
+        themesVersion++
+        activeThemeId = settings.activeThemeId
+        pureBlack = settings.pureBlack
+        opacity = settings.backgroundOpacity
+        keyOpacity = settings.keyOpacity
+        stripOpacity = settings.candidateStripOpacity
+        hasImage = settings.backgroundImage != null
+        imageVersion++
+    }
 
     // Bumped whenever the stored image changes so the preview below
     // re-decodes; hasImage alone does not change on a replace.
-    var imageVersion by remember { mutableStateOf(0) }
+    // (Declared with the theme state above.)
     var cropBitmap by remember { mutableStateOf<Bitmap?>(null) }
     // Original picked bytes, kept so "トリミングせず全体を設定" can save
     // them untouched. Null when re-cropping the already stored image.
@@ -1510,6 +1543,134 @@ private fun AppearanceCard() {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("外観", style = MaterialTheme.typography.titleMedium)
+
+            Text("テーマ", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "壁紙・色・不透明度をまとめて保存して切り替えます。" +
+                    "下の「キーボードを表示」で実物を見ながら編集できます",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Presets first: Nebia is this fork's default look, and a
+            // preset can be duplicated into an editable custom theme.
+            for ((presetId, presetLabel) in listOf(
+                ImeSettings.PRESET_NEBIA_ID to "ネビア（プリセット）",
+                ImeSettings.PRESET_LIGHT_ID to "ライト（プリセット）",
+            )) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        presetLabel + if (activeThemeId == presetId) "  使用中" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = {
+                        settings.applyPresetTheme(presetId)
+                        editingThemeId = null
+                        refreshAfterThemeChange()
+                    }) { Text("適用") }
+                    OutlinedButton(onClick = {
+                        val created = settings.createCustomThemeFromPreset(presetId)
+                        settings.applyCustomTheme(created)
+                        editingThemeId = created.id
+                        refreshAfterThemeChange()
+                    }) { Text("複製して編集") }
+                }
+            }
+            val customThemes = remember(themesVersion) { settings.customThemes() }
+            for (custom in customThemes) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        custom.name + if (activeThemeId == custom.id) "  使用中" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = {
+                        settings.applyCustomTheme(custom)
+                        refreshAfterThemeChange()
+                    }) { Text("適用") }
+                    OutlinedButton(onClick = {
+                        // Editing applies first, so the live preview and
+                        // the controls below edit this theme.
+                        settings.applyCustomTheme(custom)
+                        editingThemeId = custom.id
+                        refreshAfterThemeChange()
+                    }) { Text("編集") }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            settings.duplicateCustomTheme(custom)
+                            themesVersion++
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("複製") }
+                    OutlinedButton(
+                        onClick = { deleteTarget = custom },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("削除") }
+                }
+            }
+            Button(
+                onClick = {
+                    val created = settings.createCustomThemeFromCurrent(
+                        "カスタムテーマ${customThemes.size + 1}",
+                        legacyBaseTheme,
+                    )
+                    settings.applyCustomTheme(created)
+                    editingThemeId = created.id
+                    refreshAfterThemeChange()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("現在の見た目から新規作成") }
+
+            val editingTheme = customThemes.firstOrNull { it.id == editingThemeId }
+            if (editingTheme != null) {
+                ThemeEditor(
+                    settings = settings,
+                    theme = editingTheme,
+                    backgroundBitmap = currentBitmap,
+                    onChanged = { themesVersion++ },
+                    onClose = { editingThemeId = null },
+                )
+                Text(
+                    "背景画像・不透明度・ピュアブラックは下の項目で編集します。" +
+                        "編集中のテーマにそのまま保存されます",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            deleteTarget?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { deleteTarget = null },
+                    title = { Text("テーマを削除") },
+                    text = { Text("「${target.name}」を削除しますか？") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            settings.deleteCustomTheme(target.id)
+                            if (editingThemeId == target.id) editingThemeId = null
+                            deleteTarget = null
+                            refreshAfterThemeChange()
+                        }) { Text("削除") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { deleteTarget = null }) {
+                            Text("キャンセル")
+                        }
+                    },
+                )
+            }
+
+            HorizontalDivider()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1690,6 +1851,220 @@ private fun AppearanceCard() {
         }
     }
 }
+
+
+/**
+ * Editor for one custom theme: rename plus per-element colours.
+ *
+ * The theme being edited is always the active one (the list applies
+ * it before opening this), so the bottom bar's real-IME preview shows
+ * every change, and the background/opacity controls below write
+ * through into this same record. Colour sliders preview locally and
+ * commit on release, like the opacity sliders — rebuilding the IME
+ * on every slider tick would lag the ray.
+ */
+@Composable
+private fun ThemeEditor(
+    settings: ImeSettings,
+    theme: CustomTheme,
+    backgroundBitmap: Bitmap?,
+    onChanged: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var name by remember(theme.id) { mutableStateOf(theme.name) }
+    var slot by remember(theme.id) { mutableStateOf(ThemeColorSlot.KEY) }
+
+    val initialHsv = remember(theme.id, slot) {
+        FloatArray(3).also {
+            android.graphics.Color.colorToHSV(slot.get(theme.theme), it)
+        }
+    }
+    var hue by remember(theme.id, slot) { mutableStateOf(initialHsv[0]) }
+    var saturation by remember(theme.id, slot) { mutableStateOf(initialHsv[1]) }
+    var value by remember(theme.id, slot) { mutableStateOf(initialHsv[2]) }
+    val previewColor = android.graphics.Color.HSVToColor(
+        floatArrayOf(hue, saturation, value)
+    )
+
+    fun applyColor(color: Int) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(color, hsv)
+        hue = hsv[0]
+        saturation = hsv[1]
+        value = hsv[2]
+        settings.updateCustomTheme(theme.id) {
+            it.copy(theme = slot.set(it.theme, color))
+        }
+        onChanged()
+    }
+
+    val suggested = remember(backgroundBitmap) {
+        val bitmap = backgroundBitmap ?: return@remember emptyList()
+        val stepX = (bitmap.width / 64).coerceAtLeast(1)
+        val stepY = (bitmap.height / 64).coerceAtLeast(1)
+        val pixels = mutableListOf<Int>()
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                pixels += bitmap.getPixel(x, y)
+                x += stepX
+            }
+            y += stepY
+        }
+        suggestPaletteColors(pixels.toIntArray())
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider()
+        Text("テーマ編集", style = MaterialTheme.typography.bodyLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("テーマ名") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = {
+                settings.renameCustomTheme(theme.id, name)
+                onChanged()
+            }) { Text("名前を変更") }
+        }
+
+        for (entry in ThemeColorSlot.entries) {
+            val color = entry.get(theme.theme)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { slot = entry }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(color))
+                        .border(
+                            width = if (entry == slot) 3.dp else 1.dp,
+                            color = if (entry == slot) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                )
+                Text(
+                    entry.label + if (entry == slot) "  編集中" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "#%06X".format(color and 0xFFFFFF),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(previewColor))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(10.dp),
+                    )
+            )
+            Text(
+                "${slot.label}  #${"%06X".format(previewColor and 0xFFFFFF)}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Text("色相", style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = hue,
+            onValueChange = { hue = it },
+            onValueChangeFinished = { applyColor(previewColor) },
+            valueRange = 0f..360f,
+        )
+        Text("彩度", style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = saturation,
+            onValueChange = { saturation = it },
+            onValueChangeFinished = { applyColor(previewColor) },
+            valueRange = 0f..1f,
+        )
+        Text("明度", style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = value,
+            onValueChange = { value = it },
+            onValueChangeFinished = { applyColor(previewColor) },
+            valueRange = 0f..1f,
+        )
+
+        Text("色見本", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (swatch in THEME_SWATCHES) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(swatch))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable { applyColor(swatch) }
+                )
+            }
+        }
+        if (suggested.isNotEmpty()) {
+            Text(
+                "背景画像からの提案色（タップで${slot.label}に適用）",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (swatch in suggested) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(swatch))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable { applyColor(swatch) }
+                    )
+                }
+            }
+        }
+        OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
+            Text("編集を閉じる")
+        }
+    }
+}
+
+/** Fixed swatches for quick colour picks in the theme editor. */
+private val THEME_SWATCHES = listOf(
+    0xFF14101D, 0xFF2E2450, 0xFF7C5CFF, 0xFFECE7F5,
+    0xFF000000, 0xFFFFFFFF, 0xFF4C7DF0, 0xFFFF6B9D,
+).map { it.toInt() }
 
 /** Keyboard panel is wide and short; crops are cut to roughly its shape. */
 private const val BACKGROUND_CROP_ASPECT = 16f / 6f

@@ -1,6 +1,5 @@
 package io.github.soichi11208.zinna.theme
 
-import android.graphics.Color
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
@@ -20,5 +19,14 @@ object ColorAsStringSerializer : KSerializer<Int> {
         encoder.encodeString(String.format("#%08X", value))
     }
 
-    override fun deserialize(decoder: Decoder): Int = Color.parseColor(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Int {
+        val hex = decoder.decodeString().removePrefix("#")
+        val value = hex.toLong(16)
+        // Six digits are opaque RGB; eight carry their own alpha.
+        return if (hex.length <= 6) {
+            (0xFF000000L or value).toInt()
+        } else {
+            value.toInt()
+        }
+    }
 }

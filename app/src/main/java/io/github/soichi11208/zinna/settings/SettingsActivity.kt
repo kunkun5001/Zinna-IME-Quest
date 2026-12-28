@@ -82,6 +82,7 @@ import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
+import io.github.soichi11208.zinna.keyboard.stripBackgroundColor
 import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
 import io.github.soichi11208.zinna.mozc.UserDictionary
@@ -1547,7 +1548,7 @@ private fun AppearanceCard() {
             Text("テーマ", style = MaterialTheme.typography.bodyLarge)
             Text(
                 "壁紙・色・不透明度をまとめて保存して切り替えます。" +
-                    "下の「キーボードを表示」で実物を見ながら編集できます",
+                    "作成・編集中はプレビューで見た目を確認できます",
                 style = MaterialTheme.typography.bodySmall,
             )
             // Presets first: light and dark only, and either can be
@@ -1596,8 +1597,8 @@ private fun AppearanceCard() {
                         refreshAfterThemeChange()
                     }) { Text("適用") }
                     OutlinedButton(onClick = {
-                        // Editing applies first, so the live preview and
-                        // the controls below edit this theme.
+                        // Editing applies first, so the in-settings
+                        // preview and the controls below edit this theme.
                         settings.applyCustomTheme(custom)
                         editingThemeId = custom.id
                         refreshAfterThemeChange()
@@ -1639,6 +1640,10 @@ private fun AppearanceCard() {
                     settings = settings,
                     theme = editingTheme,
                     backgroundBitmap = currentBitmap,
+                    keyOpacity = keyOpacity,
+                    stripOpacity = stripOpacity,
+                    backgroundOpacity = opacity,
+                    pureBlack = pureBlack,
                     onChanged = { themesVersion++ },
                     onClose = { editingThemeId = null },
                 )
@@ -1857,17 +1862,23 @@ private fun AppearanceCard() {
  * Editor for one custom theme: rename plus per-element colours.
  *
  * The theme being edited is always the active one (the list applies
- * it before opening this), so the bottom bar's real-IME preview shows
- * every change, and the background/opacity controls below write
- * through into this same record. Colour sliders preview locally and
- * commit on release, like the opacity sliders — rebuilding the IME
- * on every slider tick would lag the ray.
+ * it before opening this), and the background/opacity controls below
+ * write through into this same record. Checking the look happens in
+ * the in-settings [ThemePreview] at the top of the editor rather
+ * than by showing the real IME over the settings screen: the
+ * preview follows the colour sliders while they move (the pending
+ * colour is folded into the previewed theme), where the real IME
+ * only ever showed the committed value on release.
  */
 @Composable
 private fun ThemeEditor(
     settings: ImeSettings,
     theme: CustomTheme,
     backgroundBitmap: Bitmap?,
+    keyOpacity: Float,
+    stripOpacity: Float,
+    backgroundOpacity: Float,
+    pureBlack: Boolean,
     onChanged: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1918,6 +1929,16 @@ private fun ThemeEditor(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
         Text("テーマ編集", style = MaterialTheme.typography.bodyLarge)
+        // The pending slider colour is part of the preview, so the
+        // look can be judged mid-drag, before anything is committed.
+        ThemePreview(
+            theme = slot.set(theme.theme, previewColor),
+            backgroundBitmap = backgroundBitmap,
+            keyOpacity = keyOpacity,
+            stripOpacity = stripOpacity,
+            backgroundOpacity = backgroundOpacity,
+            pureBlack = pureBlack,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2056,6 +2077,150 @@ private fun ThemeEditor(
         }
         OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
             Text("編集を閉じる")
+        }
+    }
+}
+
+
+/**
+ * In-settings mock of the keyboard surface for theme creation and
+ * editing: input line, candidate strip and the 12-key plane, drawn
+ * with the theme's own colours, wallpaper and opacities.
+ *
+ * This replaces showing the real IME over the settings screen while
+ * a theme is being made — the mock stays inside the editor, follows
+ * uncommitted slider values, and never covers the controls being
+ * adjusted. It is a look check, not a working keyboard.
+ */
+@Composable
+private fun ThemePreview(
+    theme: KeyboardTheme,
+    backgroundBitmap: Bitmap?,
+    keyOpacity: Float,
+    stripOpacity: Float,
+    backgroundOpacity: Float,
+    pureBlack: Boolean,
+) {
+    val coloured = if (pureBlack) theme.asPureBlack() else theme
+    val faced = coloured.withKeyOpacity(keyOpacity)
+    val rows = listOf(
+        listOf("↶", "あ", "か", "さ", "⌫"),
+        listOf("◀", "た", "な", "は", "▶"),
+        listOf("数字", "ま", "や", "ら", "␣"),
+        listOf("英数", "゛小", "゜", "わ", "↵"),
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(coloured.backgroundColor))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(16.dp),
+            ),
+    ) {
+        backgroundBitmap?.let { bitmap ->
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = backgroundOpacity.coerceIn(0f, 1f),
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "テーマを作成中|",
+                color = Color(coloured.labelColor),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Color(
+                            stripBackgroundColor(
+                                coloured.candidateBackgroundColor,
+                                coloured.keyColor,
+                                stripOpacity,
+                            )
+                        )
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                for (candidate in listOf("変換", "テーマ", "プレビュー")) {
+                    Text(
+                        candidate,
+                        color = Color(coloured.candidateTextColor),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Box(Modifier.weight(1f))
+                // Flick-guide sample, so those colour slots are
+                // visible in the preview too.
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(coloured.flickGuideColor))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "い",
+                        color = Color(coloured.flickGuideLabelColor),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "あ",
+                        color = Color(coloured.flickGuideSelectedLabelColor),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "う",
+                        color = Color(coloured.flickGuideLabelColor),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            for (row in rows) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((keyIndex, label) in row.withIndex()) {
+                        val face = when {
+                            coloured.flatKeys -> Color.Transparent
+                            label == "↵" -> Color(faced.keyPressedColor)
+                            keyIndex == 0 || keyIndex == row.lastIndex ->
+                                Color(faced.modifierKeyColor)
+                            else -> Color(faced.keyColor)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(
+                                    RoundedCornerShape(
+                                        (coloured.keyCornerRadiusDp / 1.5f).dp
+                                    )
+                                )
+                                .background(face),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                color = Color(coloured.labelColor),
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -945,7 +945,7 @@ class ZinnaImeService : InputMethodService() {
 
     /**
      * The active custom theme's colours, a preset's, or — before
-     * migration — a dropped-in theme file / the Nebia look.
+     * migration — a dropped-in theme file / the dark look.
      *
      * A user override wins because they asked for it explicitly. Otherwise this fork defaults
      * to its own black-and-purple theme with Quest-sized keys rather than the system palette:
@@ -954,7 +954,7 @@ class ZinnaImeService : InputMethodService() {
      */
     private fun resolveTheme(): KeyboardTheme {
         val legacy = repository.loadTheme(MaterialYouTheme.ID)
-            ?: KeyboardTheme.Nebia
+            ?: KeyboardTheme.Dark
         // First run after custom themes landed: the current look
         // becomes an active custom theme, unchanged on screen.
         settings.ensureCustomThemeMigrated(legacy)

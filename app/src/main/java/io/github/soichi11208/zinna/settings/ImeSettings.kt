@@ -674,13 +674,18 @@ class ImeSettings(context: Context) {
     // reads; applying a theme writes them all at once, and editing
     // any of them while a custom theme is active writes through into
     // that theme's record, so the saved theme always matches what is
-    // on screen. Presets (Nebia / Light) are not records — selecting
+    // on screen. Presets (Light / Dark) are not records — selecting
     // one just resets the live values and remembers the choice, and
     // editing from there diverges until it is saved as a custom theme.
 
     /** Active theme id: a custom theme id, a preset id, or null pre-migration. */
     val activeThemeId: String?
-        get() = prefs.getString(KEY_ACTIVE_THEME, null)
+        get() = when (val stored = prefs.getString(KEY_ACTIVE_THEME, null)) {
+            // The dark preset used to be called Nebia; a stored
+            // selection of it is the same look under its new name.
+            LEGACY_PRESET_NEBIA_ID -> PRESET_DARK_ID
+            else -> stored
+        }
 
     fun customThemes(): List<CustomTheme> = customThemeStore.list()
 
@@ -692,7 +697,7 @@ class ImeSettings(context: Context) {
     fun currentKeyboardTheme(fallback: KeyboardTheme): KeyboardTheme =
         activeCustomTheme()?.theme
             ?: when (activeThemeId) {
-                PRESET_NEBIA_ID -> KeyboardTheme.Nebia
+                PRESET_DARK_ID -> KeyboardTheme.Dark
                 PRESET_LIGHT_ID -> KeyboardTheme.Light
                 else -> fallback
             }
@@ -763,8 +768,10 @@ class ImeSettings(context: Context) {
 
     /** Applies a bundled preset, resetting opacities and wallpaper. */
     fun applyPresetTheme(presetId: String) {
+        val normalized =
+            if (presetId == LEGACY_PRESET_NEBIA_ID) PRESET_DARK_ID else presetId
         prefs.edit()
-            .putString(KEY_ACTIVE_THEME, presetId)
+            .putString(KEY_ACTIVE_THEME, normalized)
             .putFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY)
             .putFloat(KEY_CANDIDATE_STRIP_OPACITY, DEFAULT_CANDIDATE_STRIP_OPACITY)
             .putFloat(KEY_BACKGROUND_OPACITY, DEFAULT_BACKGROUND_OPACITY)
@@ -779,7 +786,7 @@ class ImeSettings(context: Context) {
         val preset = if (presetId == PRESET_LIGHT_ID) {
             KeyboardTheme.Light
         } else {
-            KeyboardTheme.Nebia
+            KeyboardTheme.Dark
         }
         val now = System.currentTimeMillis()
         val created = CustomTheme(
@@ -820,7 +827,7 @@ class ImeSettings(context: Context) {
     fun deleteCustomTheme(id: String) {
         val wasActive = activeThemeId == id
         customThemeStore.delete(id)
-        if (wasActive) applyPresetTheme(PRESET_NEBIA_ID)
+        if (wasActive) applyPresetTheme(PRESET_DARK_ID)
     }
 
     fun customThemeBackground(id: String): File? =
@@ -875,8 +882,9 @@ class ImeSettings(context: Context) {
         const val BACKGROUND_DIR = "backgrounds"
         const val CUSTOM_THEMES_DIR = "custom_themes"
         const val CUSTOM_THEME_ID_PREFIX = "custom-"
-        const val PRESET_NEBIA_ID = "preset_nebia"
+        const val PRESET_DARK_ID = "preset_dark"
         const val PRESET_LIGHT_ID = "preset_light"
+        private const val LEGACY_PRESET_NEBIA_ID = "preset_nebia"
         private const val KEY_ACTIVE_THEME = "active_theme_id"
         private const val KEY_CUSTOM_THEMES_MIGRATED = "custom_themes_migrated"
         private const val BACKGROUND_FILE = "keyboard_background"

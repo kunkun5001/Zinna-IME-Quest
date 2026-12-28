@@ -1467,7 +1467,7 @@ private fun AppearanceCard() {
     // custom theme on first open, so nothing changes visually.
     val themeRepository = remember { LayoutRepository(context) }
     val legacyBaseTheme = remember {
-        themeRepository.loadTheme(MaterialYouTheme.ID) ?: KeyboardTheme.Nebia
+        themeRepository.loadTheme(MaterialYouTheme.ID) ?: KeyboardTheme.Dark
     }
     remember { settings.ensureCustomThemeMigrated(legacyBaseTheme) }
     var themesVersion by remember { mutableStateOf(0) }
@@ -1550,11 +1550,11 @@ private fun AppearanceCard() {
                     "下の「キーボードを表示」で実物を見ながら編集できます",
                 style = MaterialTheme.typography.bodySmall,
             )
-            // Presets first: Nebia is this fork's default look, and a
-            // preset can be duplicated into an editable custom theme.
+            // Presets first: light and dark only, and either can be
+            // duplicated into an editable custom theme.
             for ((presetId, presetLabel) in listOf(
-                ImeSettings.PRESET_NEBIA_ID to "ネビア（プリセット）",
                 ImeSettings.PRESET_LIGHT_ID to "ライト（プリセット）",
+                ImeSettings.PRESET_DARK_ID to "ダーク（プリセット）",
             )) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

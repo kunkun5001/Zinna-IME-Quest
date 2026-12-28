@@ -73,9 +73,9 @@ data class KeyboardTheme(
          * is the target, and a bare label gives the eye nothing to aim at. The gap between
          * faces is what keeps a near-miss from reading as a hit on the neighbour.
          */
-        val Nebia = KeyboardTheme(
-            id = "nebia",
-            label = "ネビア",
+        val Dark = KeyboardTheme(
+            id = "dark",
+            label = "ダーク",
             backgroundColor = Color.parseColor("#14101D"),
             keyColor = Color.parseColor("#2E2450"),
             keyPressedColor = Color.parseColor("#7C5CFF"),
@@ -93,11 +93,11 @@ data class KeyboardTheme(
             flatKeys = false,
         )
 
-        val Default = Nebia
+        val Default = Dark
 
         val Light = Default.copy(
-            id = "default-light",
-            label = "Default Light",
+            id = "light",
+            label = "ライト",
             backgroundColor = Color.parseColor("#E7E9EC"),
             keyColor = Color.parseColor("#FDFDFD"),
             keyPressedColor = Color.parseColor("#C9CDD3"),

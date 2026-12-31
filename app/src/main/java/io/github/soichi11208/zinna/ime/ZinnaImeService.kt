@@ -61,7 +61,9 @@ import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
 import io.github.soichi11208.zinna.keyboard.isKanaPlane
 import io.github.soichi11208.zinna.keyboard.isLanguagePlane
+import io.github.soichi11208.zinna.keyboard.isSymbolAreaLayout
 import io.github.soichi11208.zinna.keyboard.resolveLayoutRequest
+import io.github.soichi11208.zinna.keyboard.resolveSymbolReturn
 import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
 import io.github.soichi11208.zinna.keyboard.withoutLanguageSwitchKeys
 import io.github.soichi11208.zinna.keyboard.withThreeStateSymbolLabel
@@ -128,6 +130,14 @@ class ZinnaImeService : InputMethodService() {
     private var currentCandidates: List<MozcSession.Candidate> = emptyList()
     private var currentFocusedCandidate = -1
     private var layout: KeyboardLayout? = null
+
+    /**
+     * The kana/alphabet plane the symbol area was opened from, so
+     * its return keys go back there even when the symbol plane is
+     * pinned to the other family. Kept across the number plane
+     * and symbol page 2; cleared on leaving the symbol area.
+     */
+    private var symbolOriginLayoutId: String? = null
     private var theme: KeyboardTheme = KeyboardTheme.Default
 
     /**
@@ -1567,16 +1577,25 @@ class ZinnaImeService : InputMethodService() {
     }
 
     private fun switchLayout(layoutId: String) {
+        // A return key inside the symbol area goes back to the
+        // plane the area was opened from, not to the symbol
+        // family's own kana/alphabet plane. That target is exact,
+        // so it skips the per-plane resolution below.
+        val returnTarget = resolveSymbolReturn(layoutId, layout?.id, symbolOriginLayoutId)
         // The layouts point inside their own family; the user's style decides which family the
         // kana and alphabet planes actually come from, so every switch goes through it.
-        val resolved = resolveLayoutRequest(
-            requested = layoutId,
-            kana = settings.kanaPlaneLayout,
-            ascii = settings.asciiPlaneLayout,
-            symbolPlane = settings.symbolPlaneLayout,
-            threeState = settings.threeStateKeyboard,
-            currentLayoutId = layout?.id,
-        )
+        val resolved = if (returnTarget != layoutId) {
+            returnTarget
+        } else {
+            resolveLayoutRequest(
+                requested = layoutId,
+                kana = settings.kanaPlaneLayout,
+                ascii = settings.asciiPlaneLayout,
+                symbolPlane = settings.symbolPlaneLayout,
+                threeState = settings.threeStateKeyboard,
+                currentLayoutId = layout?.id,
+            )
+        }
         val next = repository.loadLayout(resolved)?.let { prepareLayout(it) }
         if (next == null) {
             Log.w(TAG, "layout $resolved not found; staying on ${layout?.id}")
@@ -1585,6 +1604,13 @@ class ZinnaImeService : InputMethodService() {
         // Finalise before swapping planes so a half-typed kana is not silently discarded.
         render(session.submit())
         lastTableKey = null
+        // Remember where the symbol area was opened from; page
+        // moves inside it keep the origin, leaving clears it.
+        symbolOriginLayoutId = when {
+            isSymbolAreaLayout(resolved) && isLanguagePlane(layout?.id) -> layout?.id
+            isSymbolAreaLayout(resolved) -> symbolOriginLayoutId
+            else -> null
+        }
         layout = next
         keyboardView?.layout = next
         // Set alongside the layout, not once at view creation: the guide depends on which plane is

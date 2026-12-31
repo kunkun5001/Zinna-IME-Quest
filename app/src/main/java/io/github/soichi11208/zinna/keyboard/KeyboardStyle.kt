@@ -102,6 +102,41 @@ private val SYMBOL_AREA_IDS = setOf(
     "flick_number", "qwerty_number",
 )
 
+private val LANGUAGE_PLANE_IDS = setOf(FLICK_KANA, QWERTY_KANA, FLICK_ASCII, QWERTY_ASCII)
+
+/** True for the symbol pages and the number plane. */
+fun isSymbolAreaLayout(layoutId: String?): Boolean = layoutId in SYMBOL_AREA_IDS
+
+/**
+ * Where a kana/alphabet request made from inside the symbol area
+ * actually goes: back to [originLayoutId], the plane the symbol
+ * area was opened from.
+ *
+ * The symbol layouts' return keys point inside their own family,
+ * which was the plane you came from only while the symbol family
+ * followed the current plane. With the symbol plane pinned
+ * (always qwerty / always 12-key), returning from a qwerty symbol
+ * page opened from 12-key kana landed on qwerty ascii instead of
+ * back on 12-key kana (seen on device). The origin is remembered
+ * across the number plane and symbol page 2, so the whole detour
+ * returns to where it started. Without a remembered origin (the
+ * keyboard opened straight onto a symbol page) the request passes
+ * through as before.
+ */
+fun resolveSymbolReturn(
+    requested: String,
+    currentLayoutId: String?,
+    originLayoutId: String?,
+): String =
+    if (isSymbolAreaLayout(currentLayoutId) &&
+        requested in LANGUAGE_PLANE_IDS &&
+        originLayoutId in LANGUAGE_PLANE_IDS
+    ) {
+        originLayoutId!!
+    } else {
+        requested
+    }
+
 /**
  * The layout to actually show for a switch request, combining the
  * per-plane choices, the symbol-plane choice and the three-state

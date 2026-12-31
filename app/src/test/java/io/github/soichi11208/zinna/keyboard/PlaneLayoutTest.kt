@@ -91,6 +91,39 @@ class PlaneLayoutTest {
     }
 
     @Test
+    fun symbolReturnGoesBackToOriginPlane() {
+        // 12-key kana -> pinned qwerty symbol page -> return key
+        // (qwerty ascii in its own family) lands back on 12-key kana.
+        assertEquals(
+            "flick_kana",
+            resolveSymbolReturn("qwerty_ascii", "qwerty_symbol", "flick_kana"),
+        )
+        // Through the number plane and symbol page 2, same origin.
+        assertEquals(
+            "flick_kana",
+            resolveSymbolReturn("qwerty_kana", "qwerty_number", "flick_kana"),
+        )
+        assertEquals(
+            "qwerty_ascii",
+            resolveSymbolReturn("flick_kana", "flick_symbol2", "qwerty_ascii"),
+        )
+        // No remembered origin: the request passes through.
+        assertEquals(
+            "qwerty_ascii",
+            resolveSymbolReturn("qwerty_ascii", "qwerty_symbol", null),
+        )
+        // Outside the symbol area, and page moves inside it, pass through.
+        assertEquals(
+            "qwerty_ascii",
+            resolveSymbolReturn("qwerty_ascii", "flick_kana", "flick_kana"),
+        )
+        assertEquals(
+            "qwerty_symbol2",
+            resolveSymbolReturn("qwerty_symbol2", "qwerty_symbol", "flick_kana"),
+        )
+    }
+
+    @Test
     fun threeStateWithSymbolPlaneChoice() {
         fun resolve(
             requested: String,

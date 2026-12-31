@@ -330,6 +330,21 @@ fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
     (keyHeightPx * (stripHeightScale + BASE_KEY_ROWS)).toInt()
 
 /**
+ * Explicit IME window width to request when shown: the display's
+ * full width in pixels, or MATCH_PARENT (-1) when that is unknown.
+ *
+ * After switching from the Oculus keyboard, Horizon OS offered
+ * this IME an 850x425 window and MATCH_PARENT simply accepted
+ * that shrunken panel. Requesting the display width as an
+ * explicit pixel value is the experiment for whether the panel
+ * renegotiates; in the normal case it equals what MATCH_PARENT
+ * already produced, so placement fractions and the height cap
+ * are unaffected.
+ */
+fun explicitImeWindowWidthPx(displayWidthPx: Int): Int =
+    if (displayWidthPx > 0) displayWidthPx else -1
+
+/**
  * Body height under both the total-height cap and the height the
  * window actually offered ([availableHeight], already net of
  * padding; [Int.MAX_VALUE] when the spec was unspecified).

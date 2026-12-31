@@ -56,6 +56,7 @@ import io.github.soichi11208.zinna.keyboard.IconChipTextView
 import io.github.soichi11208.zinna.keyboard.InputFieldView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
+import io.github.soichi11208.zinna.keyboard.explicitImeWindowWidthPx
 import io.github.soichi11208.zinna.keyboard.totalHeightCapPx
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
@@ -1048,17 +1049,21 @@ class ZinnaImeService : InputMethodService() {
      * Switching from the Oculus keyboard can leave this keyboard
      * displayed shrunken, as if Horizon OS kept the previous IME's
      * panel size (Gboard shows the same after such a switch, so it
-     * is the panel, not this layout). There is no API to demand a
-     * panel size; the most an IME can do is re-state the standard
-     * sizing — full width, wrap height, no extract view — and force
-     * a fresh measure once shown, so any stale spec from the switch
-     * is not what the first frame settles on. The size log is the
-     * diagnostic for whether the offered window itself is small.
+     * is the panel, not this layout). Measured on device: the
+     * offered window itself was 850x425, and re-stating
+     * MATCH_PARENT/WRAP_CONTENT did not change it. So the width is
+     * now requested as an explicit pixel value — the display's
+     * full width, which is what MATCH_PARENT produces in the
+     * normal case, so placement and the height cap are untouched —
+     * to test whether the panel renegotiates on an explicit size.
+     * Height stays WRAP_CONTENT. The size log (now including the
+     * display metrics) is the diagnostic for whether it worked.
      */
     private fun reassertWindowSize(where: String) {
         setExtractViewShown(false)
+        val metrics = resources.displayMetrics
         window?.window?.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
+            explicitImeWindowWidthPx(metrics.widthPixels),
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
         val root = windowLayoutView ?: return
@@ -1069,7 +1074,9 @@ class ZinnaImeService : InputMethodService() {
                 TAG,
                 "ime window $where root=${root.width}x${root.height} " +
                     "decor=${window?.window?.decorView?.width}x" +
-                    "${window?.window?.decorView?.height}",
+                    "${window?.window?.decorView?.height} " +
+                    "display=${metrics.widthPixels}x${metrics.heightPixels} " +
+                    "density=${metrics.density}",
             )
         }
     }

@@ -1028,6 +1028,46 @@ class ZinnaImeService : InputMethodService() {
         candidateView?.setVoiceListening(voiceListening, voiceMinimized)
         updateKeyboardVisibility()
         showIdleActions()
+        reassertWindowSize("startInputView")
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        reassertWindowSize("windowShown")
+    }
+
+    // Never fullscreen/extract: the Quest panel is the whole surface
+    // already, and an extract view would hand sizing to the system.
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    /**
+     * Switching from the Oculus keyboard can leave this keyboard
+     * displayed shrunken, as if Horizon OS kept the previous IME's
+     * panel size (Gboard shows the same after such a switch, so it
+     * is the panel, not this layout). There is no API to demand a
+     * panel size; the most an IME can do is re-state the standard
+     * sizing — full width, wrap height, no extract view — and force
+     * a fresh measure once shown, so any stale spec from the switch
+     * is not what the first frame settles on. The size log is the
+     * diagnostic for whether the offered window itself is small.
+     */
+    private fun reassertWindowSize(where: String) {
+        setExtractViewShown(false)
+        window?.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        val root = windowLayoutView ?: return
+        root.requestLayout()
+        root.post {
+            root.requestLayout()
+            Log.i(
+                TAG,
+                "ime window $where root=${root.width}x${root.height} " +
+                    "decor=${window?.window?.decorView?.width}x" +
+                    "${window?.window?.decorView?.height}",
+            )
+        }
     }
 
     /**

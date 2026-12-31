@@ -50,6 +50,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -97,6 +105,9 @@ import io.github.soichi11208.zinna.theme.MaterialYouTheme
 import io.github.soichi11208.zinna.theme.ThemeColorSlot
 import io.github.soichi11208.zinna.theme.ZinnaTheme
 import io.github.soichi11208.zinna.theme.suggestPaletteColors
+import io.github.soichi11208.zinna.theme.formatThemeColorCode
+import io.github.soichi11208.zinna.theme.parseThemeColorCode
+import io.github.soichi11208.zinna.R
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
@@ -1765,17 +1776,51 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
                     settings = settings,
                     theme = editingTheme,
                     backgroundBitmap = currentBitmap,
+                    hasImage = hasImage,
+                    cropBitmap = cropBitmap,
+                    cropOriginalBytes = cropOriginalBytes,
+                    cropError = cropError,
                     keyOpacity = keyOpacity,
                     stripOpacity = stripOpacity,
                     backgroundOpacity = opacity,
                     pureBlack = pureBlack,
+                    onKeyOpacity = { keyOpacity = it },
+                    onKeyOpacityFinished = { settings.keyOpacity = keyOpacity },
+                    onStripOpacity = { stripOpacity = it },
+                    onStripOpacityFinished = {
+                        settings.candidateStripOpacity = stripOpacity
+                    },
+                    onBackgroundOpacity = { opacity = it },
+                    onBackgroundOpacityFinished = {
+                        settings.backgroundOpacity = opacity
+                    },
+                    onPureBlack = {
+                        pureBlack = it
+                        settings.pureBlack = it
+                    },
+                    onPickImage = { pickImage.launch(arrayOf("image/*")) },
+                    onCropCurrent = {
+                        val bytes = runCatching {
+                            settings.backgroundImage?.readBytes()
+                        }.getOrNull()
+                        if (bytes == null) {
+                            cropError = "現在の画像を読み込めませんでした"
+                        } else {
+                            startCrop(bytes, keepOriginal = false)
+                        }
+                    },
+                    onClearImage = {
+                        settings.clearBackgroundImage()
+                        hasImage = false
+                        imageVersion++
+                    },
+                    onFinishCrop = { bytes -> finishCrop(bytes) },
+                    onCancelCrop = {
+                        cropBitmap = null
+                        cropOriginalBytes = null
+                    },
                     onChanged = { themesVersion++ },
                     onClose = { editingThemeId = null },
-                )
-                Text(
-                    "背景画像・不透明度・ピュアブラックは下の項目で編集します。" +
-                        "編集中のテーマにそのまま保存されます",
-                    style = MaterialTheme.typography.bodySmall,
                 )
             }
 
@@ -1984,55 +2029,73 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
 
 
 /**
- * Editor for one custom theme: rename plus per-element colours.
+ * Theme Park-style editor for one custom theme, as a full-screen
+ * dialog: header (name, light/dark, wallpaper, save), the preview
+ * pinned under it where scrolling can never take it away, and
+ * 色／壁紙／不透明度 tabs below. Colours are edited by pressing the
+ * dotted marker on the preview element itself — the marker's centre
+ * is filled with that element's current colour — which opens the
+ * picker as a bottom popup. The old slot list remains in the colour
+ * tab as a second way into the same popup.
  *
  * The theme being edited is always the active one (the list applies
- * it before opening this), and the background/opacity controls below
- * write through into this same record. Checking the look happens in
- * the in-settings [ThemePreview] at the top of the editor rather
- * than by showing the real IME over the settings screen: the
- * preview follows the colour sliders while they move (the pending
- * colour is folded into the previewed theme), where the real IME
- * only ever showed the committed value on release.
+ * it before opening this), and wallpaper/opacity edits write through
+ * into the same record via the live settings, as before. Colour
+ * edits are pending until the popup's OK: cancel leaves the theme
+ * exactly as it was. The name is edited in place from the title.
  */
+private enum class ThemeEditorTab(val label: String) {
+    COLOR("色"),
+    WALLPAPER("壁紙"),
+    OPACITY("不透明度"),
+}
+
 @Composable
 private fun ThemeEditor(
     settings: ImeSettings,
     theme: CustomTheme,
     backgroundBitmap: Bitmap?,
+    hasImage: Boolean,
+    cropBitmap: Bitmap?,
+    cropOriginalBytes: ByteArray?,
+    cropError: String?,
     keyOpacity: Float,
     stripOpacity: Float,
     backgroundOpacity: Float,
     pureBlack: Boolean,
+    onKeyOpacity: (Float) -> Unit,
+    onKeyOpacityFinished: () -> Unit,
+    onStripOpacity: (Float) -> Unit,
+    onStripOpacityFinished: () -> Unit,
+    onBackgroundOpacity: (Float) -> Unit,
+    onBackgroundOpacityFinished: () -> Unit,
+    onPureBlack: (Boolean) -> Unit,
+    onPickImage: () -> Unit,
+    onCropCurrent: () -> Unit,
+    onClearImage: () -> Unit,
+    onFinishCrop: (ByteArray) -> Unit,
+    onCancelCrop: () -> Unit,
     onChanged: () -> Unit,
     onClose: () -> Unit,
 ) {
+    var tab by remember(theme.id) { mutableStateOf(ThemeEditorTab.COLOR) }
     var name by remember(theme.id) { mutableStateOf(theme.name) }
-    var slot by remember(theme.id) { mutableStateOf(ThemeColorSlot.KEY) }
+    var renaming by remember(theme.id) { mutableStateOf(false) }
+    var confirmLightDark by remember(theme.id) { mutableStateOf(false) }
 
-    val initialHsv = remember(theme.id, slot) {
-        FloatArray(3).also {
-            android.graphics.Color.colorToHSV(slot.get(theme.theme), it)
-        }
-    }
-    var hue by remember(theme.id, slot) { mutableStateOf(initialHsv[0]) }
-    var saturation by remember(theme.id, slot) { mutableStateOf(initialHsv[1]) }
-    var value by remember(theme.id, slot) { mutableStateOf(initialHsv[2]) }
-    val previewColor = android.graphics.Color.HSVToColor(
-        floatArrayOf(hue, saturation, value)
-    )
+    // The colour popup's pending edit: which slot, the colour it
+    // started from (for cancel), and the colour being tried. Nothing
+    // is written until OK.
+    var popupSlot by remember(theme.id) { mutableStateOf<ThemeColorSlot?>(null) }
+    var pendingColor by remember(theme.id) { mutableStateOf(0) }
 
-    fun applyColor(color: Int) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(color, hsv)
-        hue = hsv[0]
-        saturation = hsv[1]
-        value = hsv[2]
-        settings.updateCustomTheme(theme.id) {
-            it.copy(theme = slot.set(it.theme, color))
-        }
-        onChanged()
+    fun openPopup(slot: ThemeColorSlot) {
+        pendingColor = slot.get(theme.theme)
+        popupSlot = slot
     }
+
+    val previewTheme = popupSlot?.let { it.set(theme.theme, pendingColor) }
+        ?: theme.theme
 
     val suggested = remember(backgroundBitmap) {
         val bitmap = backgroundBitmap ?: return@remember emptyList()
@@ -2051,161 +2114,592 @@ private fun ThemeEditor(
         suggestPaletteColors(pixels.toIntArray())
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider()
-        Text("テーマ編集", style = MaterialTheme.typography.bodyLarge)
-        // The pending slider colour is part of the preview, so the
-        // look can be judged mid-drag, before anything is committed.
-        ThemePreview(
-            theme = slot.set(theme.theme, previewColor),
-            backgroundBitmap = backgroundBitmap,
-            keyOpacity = keyOpacity,
-            stripOpacity = stripOpacity,
-            backgroundOpacity = backgroundOpacity,
-            pureBlack = pureBlack,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("テーマ名") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(onClick = {
-                settings.renameCustomTheme(theme.id, name)
-                onChanged()
-            }) { Text("名前を変更") }
+    fun commitName() {
+        if (name.isNotBlank() && name != theme.name) {
+            settings.renameCustomTheme(theme.id, name)
+            onChanged()
+        } else {
+            name = theme.name
         }
+        renaming = false
+    }
 
-        for (entry in ThemeColorSlot.entries) {
-            val color = entry.get(theme.theme)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { slot = entry }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(color))
-                        .border(
-                            width = if (entry == slot) 3.dp else 1.dp,
-                            color = if (entry == slot) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            },
-                            shape = RoundedCornerShape(8.dp),
+                // Header: title (tap to rename in place), light/dark,
+                // wallpaper, save.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (renaming) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            singleLine = true,
+                            label = { Text("テーマ名") },
+                            modifier = Modifier.weight(1f),
                         )
-                )
-                Text(
-                    entry.label + if (entry == slot) "  編集中" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "#%06X".format(color and 0xFFFFFF),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(previewColor))
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(10.dp),
-                    )
-            )
-            Text(
-                "${slot.label}  #${"%06X".format(previewColor and 0xFFFFFF)}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        Text("色相", style = MaterialTheme.typography.bodySmall)
-        Slider(
-            value = hue,
-            onValueChange = { hue = it },
-            onValueChangeFinished = { applyColor(previewColor) },
-            valueRange = 0f..360f,
-        )
-        Text("彩度", style = MaterialTheme.typography.bodySmall)
-        Slider(
-            value = saturation,
-            onValueChange = { saturation = it },
-            onValueChangeFinished = { applyColor(previewColor) },
-            valueRange = 0f..1f,
-        )
-        Text("明度", style = MaterialTheme.typography.bodySmall)
-        Slider(
-            value = value,
-            onValueChange = { value = it },
-            onValueChangeFinished = { applyColor(previewColor) },
-            valueRange = 0f..1f,
-        )
-
-        Text("色見本", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (swatch in THEME_SWATCHES) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(swatch))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(8.dp),
-                        )
-                        .clickable { applyColor(swatch) }
-                )
-            }
-        }
-        if (suggested.isNotEmpty()) {
-            Text(
-                "背景画像からの提案色（タップで${slot.label}に適用）",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (swatch in suggested) {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(swatch))
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(8.dp),
+                        OutlinedButton(onClick = { commitName() }) {
+                            Text("完了")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { renaming = true }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
                             )
-                            .clickable { applyColor(swatch) }
+                            CompoundIcon(
+                                iconRes = R.drawable.ic_pencil,
+                                contentDescription = "名前を変更",
+                                sizeDp = 28,
+                            )
+                        }
+                    }
+                    CompoundIcon(
+                        iconRes = R.drawable.ic_sun,
+                        contentDescription = "ライト／ダーク切り替え",
+                        sizeDp = 44,
+                        onClick = { confirmLightDark = true },
                     )
+                    CompoundIcon(
+                        iconRes = R.drawable.ic_image,
+                        contentDescription = "壁紙",
+                        sizeDp = 44,
+                        onClick = { tab = ThemeEditorTab.WALLPAPER },
+                    )
+                    Button(onClick = {
+                        if (renaming) commitName()
+                        onClose()
+                    }) { Text("保存") }
+                }
+
+                // Pinned preview: outside the scrolling tab area, so
+                // it stays put however far the controls scroll.
+                ThemePreview(
+                    theme = previewTheme,
+                    backgroundBitmap = backgroundBitmap,
+                    keyOpacity = keyOpacity,
+                    stripOpacity = stripOpacity,
+                    backgroundOpacity = backgroundOpacity,
+                    pureBlack = pureBlack,
+                    onMarkerClick = { openPopup(it) },
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (entry in ThemeEditorTab.entries) {
+                        if (tab == entry) {
+                            Button(
+                                onClick = { tab = entry },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(entry.label) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { tab = entry },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(entry.label) }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when (tab) {
+                        ThemeEditorTab.COLOR -> {
+                            Text(
+                                "プレビューの丸を押すと、その要素の色を変更できます",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            for (entry in ThemeColorSlot.entries) {
+                                val color = entry.get(previewTheme)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { openPopup(entry) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(color))
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant,
+                                                RoundedCornerShape(8.dp),
+                                            )
+                                    )
+                                    Text(
+                                        entry.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        formatThemeColorCode(color),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            SwitchRow(
+                                title = "ピュアブラック",
+                                body = "有機EL向け。背景を完全な黒にして画素を消灯させます",
+                                checked = pureBlack,
+                                onCheckedChange = onPureBlack,
+                            )
+                        }
+                        ThemeEditorTab.WALLPAPER -> {
+                            if (hasImage && cropBitmap == null) {
+                                backgroundBitmap?.let { bitmap ->
+                                    Image(
+                                        bitmap = bitmap.asImageBitmap(),
+                                        contentDescription = "現在の背景画像",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(BACKGROUND_CROP_ASPECT)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onPickImage,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(if (hasImage) "変更" else "画像を選択") }
+                                if (hasImage) {
+                                    OutlinedButton(
+                                        onClick = onCropCurrent,
+                                        enabled = cropBitmap == null,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("トリミング") }
+                                }
+                                OutlinedButton(
+                                    onClick = onClearImage,
+                                    enabled = hasImage && cropBitmap == null,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("解除") }
+                            }
+                            cropError?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall)
+                            }
+                            cropBitmap?.let { bitmap ->
+                                key(bitmap) {
+                                    BackgroundCropEditor(
+                                        bitmap = bitmap,
+                                        onConfirm = onFinishCrop,
+                                        onUseOriginal = cropOriginalBytes?.let { original ->
+                                            { onFinishCrop(original) }
+                                        },
+                                        onCancel = onCancelCrop,
+                                    )
+                                }
+                            }
+                            if (hasImage) {
+                                Text(
+                                    "画像の濃さ  ${(backgroundOpacity * 100).toInt()}%",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Slider(
+                                    value = backgroundOpacity,
+                                    onValueChange = onBackgroundOpacity,
+                                    onValueChangeFinished = onBackgroundOpacityFinished,
+                                    valueRange = 0f..1f,
+                                )
+                            } else {
+                                Text(
+                                    "壁紙を設定すると、キー越しに画像が透けて見えます",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        ThemeEditorTab.OPACITY -> {
+                            Text(
+                                "キー不透明度  ${(keyOpacity * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                "下げると背景画像がキー越しに透けます",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Slider(
+                                value = keyOpacity,
+                                onValueChange = onKeyOpacity,
+                                onValueChangeFinished = onKeyOpacityFinished,
+                                valueRange = ImeSettings.MIN_KEY_OPACITY..
+                                    ImeSettings.MAX_KEY_OPACITY,
+                            )
+                            Text(
+                                "候補バーの不透明度  ${(stripOpacity * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                "候補・音声バーの背景だけをキーと別に変えます",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Slider(
+                                value = stripOpacity,
+                                onValueChange = onStripOpacity,
+                                onValueChangeFinished = onStripOpacityFinished,
+                                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_OPACITY..
+                                    ImeSettings.MAX_CANDIDATE_STRIP_OPACITY,
+                            )
+                        }
+                    }
                 }
             }
         }
-        OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
-            Text("編集を閉じる")
+    }
+
+    if (confirmLightDark) {
+        val toLight = isDarkColor(theme.theme.backgroundColor)
+        AlertDialog(
+            onDismissRequest = { confirmLightDark = false },
+            title = { Text(if (toLight) "ライト配色に切り替え" else "ダーク配色に切り替え") },
+            text = {
+                Text(
+                    "色を" + (if (toLight) "ライト" else "ダーク") +
+                        "プリセットの配色に置き換えます。壁紙と不透明度はそのままです。" +
+                        "現在の色は戻せません",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLightDark = false
+                    val preset = if (toLight) KeyboardTheme.Light else KeyboardTheme.Dark
+                    settings.updateCustomTheme(theme.id) { current ->
+                        var recoloured = current.theme
+                        for (slot in ThemeColorSlot.entries) {
+                            recoloured = slot.set(recoloured, slot.get(preset))
+                        }
+                        current.copy(theme = recoloured, pureBlack = !toLight)
+                    }
+                    onPureBlack(!toLight)
+                    onChanged()
+                }) { Text("切り替える") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLightDark = false }) {
+                    Text("キャンセル")
+                }
+            },
+        )
+    }
+
+    popupSlot?.let { slot ->
+        ThemeColorPopup(
+            slot = slot,
+            color = pendingColor,
+            suggested = suggested,
+            onColorChange = { pendingColor = it },
+            onCancel = { popupSlot = null },
+            onOk = {
+                val chosen = pendingColor
+                popupSlot = null
+                settings.updateCustomTheme(theme.id) {
+                    it.copy(theme = slot.set(it.theme, chosen))
+                }
+                onChanged()
+            },
+        )
+    }
+}
+
+/** Rough luminance test, for the light/dark toggle direction. */
+private fun isDarkColor(color: Int): Boolean {
+    val red = (color shr 16) and 0xFF
+    val green = (color shr 8) and 0xFF
+    val blue = color and 0xFF
+    return (red * 299 + green * 587 + blue * 114) / 1000 < 128
+}
+
+/**
+ * An icon drawn the one way verified to render on Quest: a TextView
+ * compound drawable. Foreground drawables and onDraw vectors came up
+ * blank on device, so even in Compose settings the header icons go
+ * through this route.
+ */
+@Composable
+private fun CompoundIcon(
+    iconRes: Int,
+    contentDescription: String,
+    sizeDp: Int,
+    onClick: (() -> Unit)? = null,
+) {
+    val tint = MaterialTheme.colorScheme.onSurface.toArgb()
+    AndroidView(
+        factory = { context ->
+            android.widget.TextView(context).apply {
+                setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0)
+                compoundDrawableTintList =
+                    android.content.res.ColorStateList.valueOf(tint)
+                contentDescription = contentDescription
+                val pad = ((sizeDp - 24) / 2 * resources.displayMetrics.density)
+                    .toInt().coerceAtLeast(0)
+                setPadding(pad, pad, 0, 0)
+            }
+        },
+        update = { view ->
+            view.compoundDrawableTintList =
+                android.content.res.ColorStateList.valueOf(tint)
+        },
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClick() }
+                } else {
+                    Modifier
+                }
+            ),
+    )
+}
+
+/**
+ * The colour picker popup, bottom-sheet style: element name, current
+ * swatch, a colour-code field (paste a code and it applies at once;
+ * no paste button — the field itself takes the paste), HSV sliders,
+ * fixed swatches and wallpaper palette suggestions. Every change
+ * updates the preview behind it immediately; OK commits, cancel
+ * restores the colour the popup opened with.
+ */
+@Composable
+private fun ThemeColorPopup(
+    slot: ThemeColorSlot,
+    color: Int,
+    suggested: List<Int>,
+    onColorChange: (Int) -> Unit,
+    onCancel: () -> Unit,
+    onOk: () -> Unit,
+) {
+    var codeText by remember(slot) { mutableStateOf(formatThemeColorCode(color)) }
+    var codeError by remember(slot) { mutableStateOf(false) }
+
+    fun applyFromPicker(newColor: Int) {
+        onColorChange(newColor)
+        codeText = formatThemeColorCode(newColor)
+        codeError = false
+    }
+
+    val hsv = FloatArray(3).also {
+        android.graphics.Color.colorToHSV(color, it)
+    }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(color))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(10.dp),
+                                )
+                        )
+                        Text(
+                            slot.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = codeText,
+                        onValueChange = { text ->
+                            codeText = text
+                            val parsed = parseThemeColorCode(text)
+                            if (parsed != null) {
+                                onColorChange(parsed)
+                                codeError = false
+                            } else {
+                                codeError = text.isNotBlank()
+                            }
+                        },
+                        label = { Text("色コード（#RRGGBB / #AARRGGBB）") },
+                        singleLine = true,
+                        isError = codeError,
+                        supportingText = if (codeError) {
+                            { Text("色コードの形式が違います") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("色相", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = hsv[0],
+                        onValueChange = { hue ->
+                            applyFromPicker(
+                                withAlphaOf(
+                                    color,
+                                    android.graphics.Color.HSVToColor(
+                                        floatArrayOf(hue, hsv[1], hsv[2])
+                                    ),
+                                )
+                            )
+                        },
+                        valueRange = 0f..360f,
+                    )
+                    Text("彩度", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = hsv[1],
+                        onValueChange = { saturation ->
+                            applyFromPicker(
+                                withAlphaOf(
+                                    color,
+                                    android.graphics.Color.HSVToColor(
+                                        floatArrayOf(hsv[0], saturation, hsv[2])
+                                    ),
+                                )
+                            )
+                        },
+                        valueRange = 0f..1f,
+                    )
+                    Text("明度", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = hsv[2],
+                        onValueChange = { value ->
+                            applyFromPicker(
+                                withAlphaOf(
+                                    color,
+                                    android.graphics.Color.HSVToColor(
+                                        floatArrayOf(hsv[0], hsv[1], value)
+                                    ),
+                                )
+                            )
+                        },
+                        valueRange = 0f..1f,
+                    )
+                    Text("色見本", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (swatch in THEME_SWATCHES) {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(swatch))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable { applyFromPicker(swatch) }
+                            )
+                        }
+                    }
+                    if (suggested.isNotEmpty()) {
+                        Text(
+                            "壁紙からの提案色",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (swatch in suggested) {
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(swatch))
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { applyFromPicker(swatch) }
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onCancel,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("キャンセル") }
+                        Button(
+                            onClick = onOk,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("OK") }
+                    }
+                }
+            }
         }
     }
 }
 
+/** [color] wearing [alphaSource]'s alpha, so HSV sliders keep a coded alpha. */
+private fun withAlphaOf(alphaSource: Int, color: Int): Int =
+    (alphaSource and 0xFF000000.toInt()) or (color and 0x00FFFFFF)
+
+/**
+ * Where each colour slot's marker sits on the preview, as fractions
+ * of its width/height: background in a corner, candidate slots on
+ * the strip, key slots on representative keys, guide slots on the
+ * flick-guide sample chip.
+ */
+private val THEME_MARKER_POSITIONS: Map<ThemeColorSlot, Pair<Float, Float>> = mapOf(
+    ThemeColorSlot.BACKGROUND to (0.05f to 0.10f),
+    ThemeColorSlot.CANDIDATE_TEXT to (0.16f to 0.24f),
+    ThemeColorSlot.CANDIDATE_BACKGROUND to (0.55f to 0.24f),
+    ThemeColorSlot.FLICK_GUIDE to (0.87f to 0.12f),
+    ThemeColorSlot.FLICK_GUIDE_LABEL to (0.80f to 0.24f),
+    ThemeColorSlot.FLICK_GUIDE_SELECTED_LABEL to (0.93f to 0.24f),
+    ThemeColorSlot.LABEL to (0.30f to 0.42f),
+    ThemeColorSlot.KEY to (0.50f to 0.42f),
+    ThemeColorSlot.MODIFIER_KEY to (0.90f to 0.42f),
+    ThemeColorSlot.KEY_PRESSED to (0.90f to 0.88f),
+)
 
 /**
  * In-settings mock of the keyboard surface for theme creation and
@@ -2225,6 +2719,7 @@ private fun ThemePreview(
     stripOpacity: Float,
     backgroundOpacity: Float,
     pureBlack: Boolean,
+    onMarkerClick: ((ThemeColorSlot) -> Unit)? = null,
 ) {
     val coloured = if (pureBlack) theme.asPureBlack() else theme
     val faced = coloured.withKeyOpacity(keyOpacity)
@@ -2341,6 +2836,51 @@ private fun ThemePreview(
                                 color = Color(coloured.labelColor),
                                 style = MaterialTheme.typography.bodyLarge,
                                 textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (onMarkerClick != null) {
+            // Theme Park markers: a dotted circle on each element,
+            // its centre filled with that element's current colour.
+            // Pressing one opens the colour popup for that slot.
+            BoxWithConstraints(modifier = Modifier.matchParentSize()) {
+                for ((slot, position) in THEME_MARKER_POSITIONS) {
+                    val markerColor = slot.get(theme)
+                    val ringColor = if (isDarkColor(markerColor)) {
+                        Color.White
+                    } else {
+                        Color.Black
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset(
+                                x = maxWidth * position.first - 14.dp,
+                                y = maxHeight * position.second - 14.dp,
+                            )
+                            .size(28.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onMarkerClick(slot) },
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val radius = size.minDimension / 2f - 2f
+                            drawCircle(
+                                color = Color(markerColor),
+                                radius = radius,
+                                center = center,
+                            )
+                            drawCircle(
+                                color = ringColor,
+                                radius = radius,
+                                center = center,
+                                style = Stroke(
+                                    width = 2.5f,
+                                    pathEffect = PathEffect.dashPathEffect(
+                                        floatArrayOf(5f, 4f),
+                                    ),
+                                ),
                             )
                         }
                     }

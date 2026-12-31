@@ -127,3 +127,36 @@ class CustomThemeTest {
         assertTrue(File("x").name.isNotEmpty())
     }
 }
+
+class ThemeColorCodeTest {
+
+    @org.junit.Test
+    fun parsesRgbAndArgbCodes() {
+        org.junit.Assert.assertEquals(
+            0xFF7C5CFF.toInt(), parseThemeColorCode("#7C5CFF"),
+        )
+        org.junit.Assert.assertEquals(
+            0x807C5CFF.toInt(), parseThemeColorCode("#807c5cff"),
+        )
+        org.junit.Assert.assertEquals(
+            0xFF000000.toInt(), parseThemeColorCode("000000"),
+        )
+    }
+
+    @org.junit.Test
+    fun rejectsHalfTypedOrInvalidCodes() {
+        for (bad in listOf("", "#", "#12345", "#1234567", "#GGGGGG", "red")) {
+            org.junit.Assert.assertNull(bad, parseThemeColorCode(bad))
+        }
+    }
+
+    @org.junit.Test
+    fun formatsOpaqueAsRgbAndTranslucentAsArgb() {
+        org.junit.Assert.assertEquals("#7C5CFF", formatThemeColorCode(0xFF7C5CFF.toInt()))
+        org.junit.Assert.assertEquals("#807C5CFF", formatThemeColorCode(0x807C5CFF.toInt()))
+        org.junit.Assert.assertEquals(
+            0x807C5CFF.toInt(),
+            parseThemeColorCode(formatThemeColorCode(0x807C5CFF.toInt())),
+        )
+    }
+}

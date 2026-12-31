@@ -208,3 +208,27 @@ private fun colorDistance(a: Int, b: Int): Int =
     abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) +
         abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) +
         abs((a and 0xFF) - (b and 0xFF))
+
+/**
+ * Parses a colour code as typed/pasted in the theme editor:
+ * `#RRGGBB` or `#AARRGGBB`, with or without the leading `#`, any case.
+ * Anything else is null so a half-typed code never applies.
+ */
+fun parseThemeColorCode(text: String): Int? {
+    val hex = text.trim().removePrefix("#")
+    if (hex.length != 6 && hex.length != 8) return null
+    val value = hex.toLongOrNull(16) ?: return null
+    return if (hex.length == 6) {
+        (0xFF000000L or value).toInt()
+    } else {
+        value.toInt()
+    }
+}
+
+/** `#RRGGBB`, or `#AARRGGBB` when the colour is not fully opaque. */
+fun formatThemeColorCode(color: Int): String =
+    if ((color ushr 24) == 0xFF) {
+        "#%06X".format(color and 0xFFFFFF)
+    } else {
+        "#%08X".format(color)
+    }

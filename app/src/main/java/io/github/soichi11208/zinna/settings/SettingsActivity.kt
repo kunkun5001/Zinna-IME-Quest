@@ -2461,7 +2461,7 @@ private fun CompoundIcon(
                 setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0)
                 compoundDrawableTintList =
                     android.content.res.ColorStateList.valueOf(tint)
-                contentDescription = contentDescription
+                this.contentDescription = contentDescription
                 val pad = ((sizeDp - 24) / 2 * resources.displayMetrics.density)
                     .toInt().coerceAtLeast(0)
                 setPadding(pad, pad, 0, 0)

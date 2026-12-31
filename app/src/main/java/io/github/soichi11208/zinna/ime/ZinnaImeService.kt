@@ -57,7 +57,6 @@ import io.github.soichi11208.zinna.keyboard.InputFieldView
 import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.explicitImeWindowWidthPx
-import io.github.soichi11208.zinna.keyboard.shouldAttemptPanelReshow
 import io.github.soichi11208.zinna.keyboard.totalHeightCapPx
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
 import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
@@ -148,14 +147,6 @@ class ZinnaImeService : InputMethodService() {
      * decide between 確定 and the editor's action *before* it submits and destroys the evidence.
      */
     private var isComposing = false
-
-    /** Last hide-and-reshow attempt for a shrunken panel; 0 = none yet. */
-    private var lastPanelReshowAtMs = 0L
-    private val panelReshowHandler = Handler(Looper.getMainLooper())
-    private val panelReshowRunnable = Runnable {
-        Log.i(TAG, "ime window panel reshow: requestShowSelf")
-        requestShowSelf(0)
-    }
 
     /** [ImeSettings.revision] the current input view was built from. */
     private var builtFromRevision = Int.MIN_VALUE
@@ -1066,13 +1057,13 @@ class ZinnaImeService : InputMethodService() {
      * (1700px) was also tried and reverted: the panel surface
      * stayed 850px and the content was clipped on the right.
      *
-     * The width is therefore requested as the display's full
-     * width (what MATCH_PARENT produces in the normal case, so
-     * placement and the height cap are untouched), height stays
-     * WRAP_CONTENT, and a shrunken display instead triggers one
-     * guarded hide-and-reshow (see [maybeReshowForShrunkenPanel])
-     * to test whether a fresh show renegotiates the panel. The
-     * size log is the diagnostic.
+     * A guarded hide-and-reshow was also tried and removed:
+     * after the reshow the offered window was still 850x425,
+     * so it only added a blink. The width is therefore simply
+     * requested as the display's full width (what MATCH_PARENT
+     * produces in the normal case, so placement and the height
+     * cap are untouched), height stays WRAP_CONTENT, and the
+     * size log remains as the diagnostic if this is revisited.
      */
     private fun reassertWindowSize(where: String) {
         setExtractViewShown(false)
@@ -1093,46 +1084,7 @@ class ZinnaImeService : InputMethodService() {
                     "display=${metrics.widthPixels}x${metrics.heightPixels} " +
                     "density=${metrics.density}",
             )
-            maybeReshowForShrunkenPanel(metrics.widthPixels)
         }
-    }
-
-    /**
-     * One guarded hide-and-reshow for a shrunken panel, in the
-     * hope Horizon OS renegotiates the panel size on a fresh
-     * show. Guards (see [shouldAttemptPanelReshow]): shrunken
-     * display only, never mid-composition / mid-voice / with an
-     * overlay open — hiding runs the finish-view path, which
-     * cancels voice and closes overlays, and the following
-     * start-input-view resets the mozc context when not
-     * restarting, so an active composition would be dropped.
-     * Committed editor text is not touched by hide/show. At most
-     * one attempt per cooldown, so a still-shrunken reshow does
-     * not loop; the pending reshow is cancelled if the input
-     * session finishes or the service is destroyed first.
-     */
-    private fun maybeReshowForShrunkenPanel(displayWidthPx: Int) {
-        val nowMs = System.currentTimeMillis()
-        if (!shouldAttemptPanelReshow(
-                displayWidthPx = displayWidthPx,
-                nowMs = nowMs,
-                lastAttemptMs = lastPanelReshowAtMs,
-                isComposing = isComposing,
-                voiceListening = voiceListening,
-                overlayOpen = overlayOpen,
-            )
-        ) {
-            return
-        }
-        lastPanelReshowAtMs = nowMs
-        Log.i(
-            TAG,
-            "ime window panel reshow: hide-and-reshow attempt " +
-                "displayWidth=$displayWidthPx",
-        )
-        requestHideSelf(0)
-        panelReshowHandler.removeCallbacks(panelReshowRunnable)
-        panelReshowHandler.postDelayed(panelReshowRunnable, PANEL_RESHOW_DELAY_MS)
     }
 
     /**
@@ -1199,9 +1151,6 @@ class ZinnaImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
-        // The editor went away; a pending panel reshow must not
-        // resurrect the keyboard over whatever comes next.
-        panelReshowHandler.removeCallbacks(panelReshowRunnable)
         cancelVoiceInput()
         cancelToggleConfirmTimer()
         // Anything half-composed at this point can no longer be committed anywhere sensible.
@@ -1216,7 +1165,6 @@ class ZinnaImeService : InputMethodService() {
         clipboardPollingActive = false
         clipboardPoller.shutdownNow()
         clipboardUiHandler.removeCallbacksAndMessages(null)
-        panelReshowHandler.removeCallbacksAndMessages(null)
         popupHandler.removeCallbacksAndMessages(null)
         cancelVoiceInput()
         voiceStatusHandler.removeCallbacksAndMessages(null)
@@ -3376,9 +3324,6 @@ class ZinnaImeService : InputMethodService() {
 
     companion object {
         private const val TAG = "ZinnaImeService"
-
-        /** Gap between hiding a shrunken panel and re-showing it. */
-        private const val PANEL_RESHOW_DELAY_MS = 400L
 
         /** '*' in mozc's flick/12-key tables. See data/preedit/flick-hiragana.tsv upstream. */
         private const val CYCLE_MODIFIER_KEY = "*"

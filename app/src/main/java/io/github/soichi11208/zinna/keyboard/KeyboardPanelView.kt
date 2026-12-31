@@ -330,16 +330,6 @@ fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
     (keyHeightPx * (stripHeightScale + BASE_KEY_ROWS)).toInt()
 
 /**
- * Display width below which the offered panel counts as shrunken.
- * Measured after switching from the Oculus keyboard: display
- * itself reported 850x425 at density 1.25 (680dp wide), while
- * switching from Gboard is unaffected — Horizon OS shrinks the
- * whole configuration to the previous IME's panel, so neither
- * MATCH_PARENT nor requesting the display width renegotiates.
- */
-const val SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX = 1000
-
-/**
  * Explicit IME window width to request when shown: the display's
  * full width in pixels, or MATCH_PARENT (-1) when that is
  * unknown. In the normal case this equals what MATCH_PARENT
@@ -348,43 +338,12 @@ const val SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX = 1000
  *
  * A fixed oversized width (1700px) for the shrunken case was
  * tried and reverted: the panel surface stayed 850px wide and
- * the content was simply clipped on the right.
+ * the content was simply clipped on the right. A guarded
+ * hide-and-reshow was likewise tried and removed: the offered
+ * window stayed 850x425, so it only added a blink.
  */
 fun explicitImeWindowWidthPx(displayWidthPx: Int): Int =
     if (displayWidthPx > 0) displayWidthPx else -1
-
-/** Whether the offered display counts as shrunken (see above). */
-fun isShrunkenDisplay(displayWidthPx: Int): Boolean =
-    displayWidthPx in 1 until SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX
-
-/**
- * Minimum gap between hide-and-reshow attempts for a shrunken
- * panel. The reshow itself re-triggers the shown callbacks, so
- * without a cooldown a still-shrunken panel would loop forever;
- * with one, a failed attempt leaves the small keyboard usable
- * and a later manual reopen can try again.
- */
-const val PANEL_RESHOW_COOLDOWN_MS = 15_000L
-
-/**
- * Whether to try hiding and re-showing the IME once so Horizon
- * OS renegotiates the panel: only for a shrunken display, only
- * outside an active composition / voice session / open overlay
- * (hiding runs the finish-view path, which would drop those),
- * and at most once per [PANEL_RESHOW_COOLDOWN_MS].
- * [lastAttemptMs] is 0 when no attempt has been made yet.
- */
-fun shouldAttemptPanelReshow(
-    displayWidthPx: Int,
-    nowMs: Long,
-    lastAttemptMs: Long,
-    isComposing: Boolean,
-    voiceListening: Boolean,
-    overlayOpen: Boolean,
-): Boolean =
-    isShrunkenDisplay(displayWidthPx) &&
-        !isComposing && !voiceListening && !overlayOpen &&
-        (lastAttemptMs == 0L || nowMs - lastAttemptMs >= PANEL_RESHOW_COOLDOWN_MS)
 
 /**
  * Body height under both the total-height cap and the height the

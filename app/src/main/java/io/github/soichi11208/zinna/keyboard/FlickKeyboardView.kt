@@ -339,6 +339,11 @@ class FlickKeyboardView @JvmOverloads constructor(
     private val guideBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val guideLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val spaceMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val handler = Handler(Looper.getMainLooper())
@@ -369,6 +374,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         // Hover/tap feedback is a readout, not a key face: full
         // alpha so it survives key opacity 0.
         ringPaint.color = theme.keyPressedColor.withFullAlpha()
+        spaceMarkPaint.color = theme.labelColor
         overlayPaint.color = theme.flickGuideColor.withFullAlpha()
         // The parent paints the panel — a colour, or the user's background image. Painting it here
         // too would cover that image with an opaque rectangle.
@@ -502,8 +508,27 @@ class FlickKeyboardView @JvmOverloads constructor(
             if (labelWidth > available && labelWidth > 0f) {
                 facePaint.textSize = savedTextSize * available / labelWidth
             }
-            val baseline = placed.bounds.centerY() - (facePaint.descent() + facePaint.ascent()) / 2f
+            val languageSpace = isLanguageSpaceFace(placed.spec)
+            // The language name alone read as a plain label, not a
+            // space key (seen on device): Samsung puts the space-bar
+            // underline under the name, so the face carries the
+            // ␣ mark's bottom stroke and the key stays recognisable
+            // as space. Lift the text a touch to make room for it.
+            val baseline = placed.bounds.centerY() -
+                (facePaint.descent() + facePaint.ascent()) / 2f -
+                if (languageSpace) facePaint.textSize * SPACE_MARK_LIFT else 0f
             canvas.drawText(label, placed.bounds.centerX(), baseline, facePaint)
+            if (languageSpace) {
+                val nameWidth = facePaint.measureText(spaceSlideLanguageName(layout?.id))
+                drawSpaceMark(
+                    canvas,
+                    centerX = placed.bounds.centerX(),
+                    baseline = baseline,
+                    textSize = facePaint.textSize,
+                    width = min(nameWidth * 1.15f, placed.bounds.width() * 0.7f),
+                    color = facePaint.color,
+                )
+            }
             facePaint.textSize = savedTextSize
             if (showLongPressHints) {
                 qwertyLongPressSymbol(layout?.id, placed.spec)?.let { hint ->
@@ -715,8 +740,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         val current = spaceSlideLanguageName(layout?.id)
         val other = spaceSlideOtherLanguageName(layout?.id)
         guideLabelPaint.color = theme.flickGuideSelectedLabelColor
+        // Same space-bar underline as the key face, under each
+        // name on the track, so the popup reads as the space key
+        // it belongs to while the names scroll.
         val baseline = previewRect.centerY() -
-            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f -
+            guideLabelPaint.textSize * SPACE_MARK_LIFT
         canvas.save()
         canvas.clipRect(previewRect)
         // Slots: other | current | other, the track shifted by the
@@ -726,6 +755,14 @@ class FlickKeyboardView @JvmOverloads constructor(
                 touch.languagePopupOffsetPx
             if (cx > previewRect.left - w / 2f && cx < previewRect.right + w / 2f) {
                 canvas.drawText(name, cx, baseline, guideLabelPaint)
+                drawSpaceMark(
+                    canvas,
+                    centerX = cx,
+                    baseline = baseline,
+                    textSize = guideLabelPaint.textSize,
+                    width = guideLabelPaint.measureText(name) * 1.15f,
+                    color = guideLabelPaint.color,
+                )
             }
         }
         canvas.restore()
@@ -1288,6 +1325,37 @@ class FlickKeyboardView @JvmOverloads constructor(
         return false
     }
 
+    /** The space key wearing its language-mode face (see [faceLabel]). */
+    private fun isLanguageSpaceFace(spec: KeySpec): Boolean =
+        spaceSlideMode == SpaceSlideMode.LANGUAGE &&
+            isLanguagePlane(layout?.id) && isSpaceKey(spec)
+
+    /**
+     * The space-bar underline: a horizontal stroke under the
+     * language name with a short tick up at each end — the bottom
+     * half of ␣, the way Samsung marks its language space key.
+     * Sized from the text so it tracks the label-size setting and
+     * the shrink-to-fit on the narrow 12-key slot.
+     */
+    private fun drawSpaceMark(
+        canvas: Canvas,
+        centerX: Float,
+        baseline: Float,
+        textSize: Float,
+        width: Float,
+        color: Int,
+    ) {
+        val y = baseline + textSize * SPACE_MARK_DROP
+        val tick = textSize * SPACE_MARK_TICK
+        val left = centerX - width / 2f
+        val right = centerX + width / 2f
+        spaceMarkPaint.color = color
+        spaceMarkPaint.strokeWidth = max(1.5f, textSize * SPACE_MARK_STROKE)
+        canvas.drawLine(left, y - tick, left, y, spaceMarkPaint)
+        canvas.drawLine(left, y, right, y, spaceMarkPaint)
+        canvas.drawLine(right, y, right, y - tick, spaceMarkPaint)
+    }
+
     /**
      * What to draw on a key face, which under shift is not what the layout says.
      *
@@ -1299,9 +1367,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         // current language and the slide arrows, Samsung-style,
         // so the gesture advertises itself. Cursor mode keeps
         // the plain ␣ / 空白 face.
-        if (spaceSlideMode == SpaceSlideMode.LANGUAGE &&
-            isLanguagePlane(layout?.id) && isSpaceKey(spec)
-        ) {
+        if (isLanguageSpaceFace(spec)) {
             return "< ${spaceSlideLanguageName(layout?.id)} >"
         }
         if (spec.center.action is KeyAction.Shift) {
@@ -1429,6 +1495,12 @@ class FlickKeyboardView @JvmOverloads constructor(
 
         /** Per-frame easing of the carousel track toward its target. */
         private const val LANGUAGE_POPUP_EASE = 0.35f
+
+        /** Space-bar underline geometry, as fractions of the text size. */
+        private const val SPACE_MARK_LIFT = 0.16f
+        private const val SPACE_MARK_DROP = 0.34f
+        private const val SPACE_MARK_TICK = 0.16f
+        private const val SPACE_MARK_STROKE = 0.07f
 
         /** Single-character toggle preview bubble, fixed dp (see drawTogglePreview). */
         private const val TOGGLE_PREVIEW_WIDTH_DP = 76f

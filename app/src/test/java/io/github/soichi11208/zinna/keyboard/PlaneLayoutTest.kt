@@ -124,6 +124,47 @@ class PlaneLayoutTest {
     }
 
     @Test
+    fun symbolReturnKeysCollapseToOrigin() {
+        fun key(label: String, target: String) = KeySpec(
+            center = KeyOutput(label, KeyAction.SwitchLayout(target)),
+            style = KeyStyle.MODIFIER,
+        )
+        val flickSymbol = KeyboardLayout(
+            id = "flick_symbol",
+            label = "flick_symbol",
+            rows = listOf(
+                KeyRow(listOf(key("かな", "flick_kana"))),
+                KeyRow(listOf(key("英数", "flick_ascii"))),
+            ),
+        )
+        // Opened from 12-key kana: one かな return, the 英数 slot blank.
+        val fromKana = withSymbolReturnKey(flickSymbol, "flick_kana")
+        assertEquals("かな", fromKana.rows[0].keys[0].center.label)
+        assertEquals(
+            KeyAction.SwitchLayout("flick_kana"),
+            fromKana.rows[0].keys[0].center.action,
+        )
+        assertEquals("", fromKana.rows[1].keys[0].center.label)
+        assertEquals(KeyAction.None, fromKana.rows[1].keys[0].center.action)
+        // Opened from qwerty ascii: the first key says ABC and goes there.
+        val fromAscii = withSymbolReturnKey(flickSymbol, "qwerty_ascii")
+        assertEquals("ABC", fromAscii.rows[0].keys[0].center.label)
+        assertEquals(
+            KeyAction.SwitchLayout("qwerty_ascii"),
+            fromAscii.rows[0].keys[0].center.action,
+        )
+        // Opened from 12-key ascii: 英数.
+        assertEquals(
+            "英数",
+            withSymbolReturnKey(flickSymbol, "flick_ascii").rows[0].keys[0].center.label,
+        )
+        // No origin, or not a symbol plane: unchanged.
+        assertEquals(flickSymbol, withSymbolReturnKey(flickSymbol, null))
+        val kana = flickSymbol.copy(id = "flick_kana")
+        assertEquals(kana, withSymbolReturnKey(kana, "flick_kana"))
+    }
+
+    @Test
     fun threeStateWithSymbolPlaneChoice() {
         fun resolve(
             requested: String,

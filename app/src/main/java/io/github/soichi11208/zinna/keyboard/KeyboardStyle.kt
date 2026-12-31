@@ -138,6 +138,67 @@ fun resolveSymbolReturn(
     }
 
 /**
+ * [layout] with its return keys collapsed to the one key that
+ * goes back to [originLayoutId], labelled for that plane.
+ *
+ * The 12-key symbol/number layouts carry two return keys （かな and
+ * 英数）, the qwerty number plane likewise （かな and ABC), and the
+ * qwerty symbol pages one (ABC). Once returning means "back to
+ * where you opened this from", two keys that both go to the same
+ * place — with labels naming somewhere else — are just confusion,
+ * so the first return key becomes the origin return (label and
+ * target both rewritten) and any others become blank faces in
+ * their slots, keeping the row geometry. Applied whenever an
+ * origin is known, pinned symbol family or not, so the return
+ * key always says where it goes.
+ */
+fun withSymbolReturnKey(layout: KeyboardLayout, originLayoutId: String?): KeyboardLayout {
+    if (!isSymbolAreaLayout(layout.id) || originLayoutId !in LANGUAGE_PLANE_IDS) {
+        return layout
+    }
+    val label = when (originLayoutId) {
+        FLICK_KANA, QWERTY_KANA -> "かな"
+        QWERTY_ASCII -> "ABC"
+        else -> "英数"
+    }
+    var placed = false
+    val rows = layout.rows.map { row ->
+        row.copy(
+            keys = row.keys.map { key ->
+                val target = (key.center.action as? KeyAction.SwitchLayout)?.layoutId
+                when {
+                    target !in LANGUAGE_PLANE_IDS -> key
+                    !placed -> {
+                        placed = true
+                        key.copy(
+                            center = KeyOutput(
+                                label = label,
+                                action = KeyAction.SwitchLayout(originLayoutId!!),
+                            ),
+                            label = null,
+                            left = null,
+                            up = null,
+                            right = null,
+                            down = null,
+                        )
+                    }
+                    else -> key.copy(
+                        center = KeyOutput(label = "", action = KeyAction.None),
+                        label = null,
+                        left = null,
+                        up = null,
+                        right = null,
+                        down = null,
+                        repeatable = false,
+                    )
+                }
+            },
+        )
+    }
+    return if (rows == layout.rows) layout else layout.copy(rows = rows)
+}
+
+/**
  * The layout to actually show for a switch request, combining the
  * per-plane choices, the symbol-plane choice and the three-state
  * setting.

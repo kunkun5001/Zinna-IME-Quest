@@ -66,6 +66,7 @@ import io.github.soichi11208.zinna.keyboard.resolveLayoutRequest
 import io.github.soichi11208.zinna.keyboard.resolveSymbolReturn
 import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
 import io.github.soichi11208.zinna.keyboard.withoutLanguageSwitchKeys
+import io.github.soichi11208.zinna.keyboard.withSymbolReturnKey
 import io.github.soichi11208.zinna.keyboard.withThreeStateSymbolLabel
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
@@ -1596,7 +1597,15 @@ class ZinnaImeService : InputMethodService() {
                 currentLayoutId = layout?.id,
             )
         }
-        val next = repository.loadLayout(resolved)?.let { prepareLayout(it) }
+        // Where the symbol area's return key will go after this
+        // switch, computed before loading so the loaded plane can
+        // be labelled for it.
+        val nextOrigin = when {
+            isSymbolAreaLayout(resolved) && isLanguagePlane(layout?.id) -> layout?.id
+            isSymbolAreaLayout(resolved) -> symbolOriginLayoutId
+            else -> null
+        }
+        val next = repository.loadLayout(resolved)?.let { prepareLayout(it, nextOrigin) }
         if (next == null) {
             Log.w(TAG, "layout $resolved not found; staying on ${layout?.id}")
             return
@@ -1604,13 +1613,7 @@ class ZinnaImeService : InputMethodService() {
         // Finalise before swapping planes so a half-typed kana is not silently discarded.
         render(session.submit())
         lastTableKey = null
-        // Remember where the symbol area was opened from; page
-        // moves inside it keep the origin, leaving clears it.
-        symbolOriginLayoutId = when {
-            isSymbolAreaLayout(resolved) && isLanguagePlane(layout?.id) -> layout?.id
-            isSymbolAreaLayout(resolved) -> symbolOriginLayoutId
-            else -> null
-        }
+        symbolOriginLayoutId = nextOrigin
         layout = next
         keyboardView?.layout = next
         // Set alongside the layout, not once at view creation: the guide depends on which plane is
@@ -1634,13 +1637,19 @@ class ZinnaImeService : InputMethodService() {
      * mozc can still offer conversions for them on the kana plane.
      */
     /** Settings-driven layout transforms, applied on every plane load. */
-    private fun prepareLayout(layout: KeyboardLayout): KeyboardLayout =
-        withThreeStateSymbolLabel(
-            withoutLanguageSwitchKeys(
-                withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
-                settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
+    private fun prepareLayout(
+        layout: KeyboardLayout,
+        symbolOrigin: String? = symbolOriginLayoutId,
+    ): KeyboardLayout =
+        withSymbolReturnKey(
+            withThreeStateSymbolLabel(
+                withoutLanguageSwitchKeys(
+                    withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
+                    settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
+                ),
+                settings.threeStateKeyboard,
             ),
-            settings.threeStateKeyboard,
+            symbolOrigin,
         )
 
     private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {

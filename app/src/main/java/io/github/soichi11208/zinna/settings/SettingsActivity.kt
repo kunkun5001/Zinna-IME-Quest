@@ -1611,6 +1611,8 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
         )
     }
     var deleteTarget by remember { mutableStateOf<CustomTheme?>(null) }
+    // Theme Park-style list: tapping a card opens its sheet.
+    var sheetThemeId by remember { mutableStateOf<String?>(null) }
 
     fun refreshAfterThemeChange() {
         themesVersion++
@@ -1687,74 +1689,77 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
                     "作成・編集中はプレビューで見た目を確認できます",
                 style = MaterialTheme.typography.bodySmall,
             )
-            // Presets first: light and dark only, and either can be
-            // duplicated into an editable custom theme.
-            for ((presetId, presetLabel) in listOf(
-                ImeSettings.PRESET_LIGHT_ID to "ライト（プリセット）",
-                ImeSettings.PRESET_DARK_ID to "ダーク（プリセット）",
-            )) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        presetLabel + if (activeThemeId == presetId) "  使用中" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(onClick = {
-                        settings.applyPresetTheme(presetId)
-                        editingThemeId = null
-                        refreshAfterThemeChange()
-                    }) { Text("適用") }
-                    OutlinedButton(onClick = {
-                        val created = settings.createCustomThemeFromPreset(presetId)
-                        settings.applyCustomTheme(created)
-                        editingThemeId = created.id
-                        refreshAfterThemeChange()
-                    }) { Text("複製して編集") }
+            // Theme Park-style list: every theme is a card whose
+            // preview shows its wallpaper and colours as they are,
+            // the active one carries a big check, and tapping a card
+            // opens a bottom sheet with the actions. Presets first
+            // (light and dark only), then the custom themes.
+            val customThemes = remember(themesVersion) { settings.customThemes() }
+            // Card wallpapers, decoded small and once per list change.
+            val cardBitmaps = remember(themesVersion) {
+                customThemes.associate { custom ->
+                    custom.id to runCatching {
+                        settings.customThemeBackground(custom.id)?.readBytes()
+                    }.getOrNull()
+                        ?.let { decodeBackgroundBitmap(it, maxPixels = 200_000) }
                 }
             }
-            val customThemes = remember(themesVersion) { settings.customThemes() }
-            for (custom in customThemes) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        custom.name + if (activeThemeId == custom.id) "  使用中" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
+            val themeEntries = buildList {
+                add(
+                    ThemeListEntry(
+                        id = ImeSettings.PRESET_LIGHT_ID,
+                        name = "ライト（プリセット）",
+                        theme = KeyboardTheme.Light,
+                        backgroundBitmap = null,
+                        keyOpacity = ImeSettings.DEFAULT_KEY_OPACITY,
+                        stripOpacity = ImeSettings.DEFAULT_CANDIDATE_STRIP_OPACITY,
+                        backgroundOpacity = ImeSettings.DEFAULT_BACKGROUND_OPACITY,
+                        pureBlack = false,
+                        isPreset = true,
                     )
-                    OutlinedButton(onClick = {
-                        settings.applyCustomTheme(custom)
-                        refreshAfterThemeChange()
-                    }) { Text("適用") }
-                    OutlinedButton(onClick = {
-                        // Editing applies first, so the in-settings
-                        // preview and the controls below edit this theme.
-                        settings.applyCustomTheme(custom)
-                        editingThemeId = custom.id
-                        refreshAfterThemeChange()
-                    }) { Text("編集") }
+                )
+                add(
+                    ThemeListEntry(
+                        id = ImeSettings.PRESET_DARK_ID,
+                        name = "ダーク（プリセット）",
+                        theme = KeyboardTheme.Dark,
+                        backgroundBitmap = null,
+                        keyOpacity = ImeSettings.DEFAULT_KEY_OPACITY,
+                        stripOpacity = ImeSettings.DEFAULT_CANDIDATE_STRIP_OPACITY,
+                        backgroundOpacity = ImeSettings.DEFAULT_BACKGROUND_OPACITY,
+                        pureBlack = true,
+                        isPreset = true,
+                    )
+                )
+                for (custom in customThemes) {
+                    add(
+                        ThemeListEntry(
+                            id = custom.id,
+                            name = custom.name,
+                            theme = custom.theme,
+                            backgroundBitmap = cardBitmaps[custom.id],
+                            keyOpacity = custom.keyOpacity,
+                            stripOpacity = custom.candidateStripOpacity,
+                            backgroundOpacity = custom.backgroundOpacity,
+                            pureBlack = custom.pureBlack,
+                            isPreset = false,
+                        )
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            settings.duplicateCustomTheme(custom)
-                            themesVersion++
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("複製") }
-                    OutlinedButton(
-                        onClick = { deleteTarget = custom },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("削除") }
+            }
+            for (rowEntries in themeEntries.chunked(2)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (entry in rowEntries) {
+                        ThemeCard(
+                            entry = entry,
+                            active = activeThemeId == entry.id,
+                            onClick = { sheetThemeId = entry.id },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (rowEntries.size == 1) {
+                        Box(Modifier.weight(1f))
+                    }
                 }
             }
             Button(
@@ -1767,8 +1772,64 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
                     editingThemeId = created.id
                     refreshAfterThemeChange()
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("現在の見た目から新規作成") }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                shape = RoundedCornerShape(28.dp),
+            ) { Text("＋ 新規作成", style = MaterialTheme.typography.titleMedium) }
+
+            // The tapped card's sheet: name, preview, actions along
+            // the bottom, Theme Park style.
+            themeEntries.firstOrNull { it.id == sheetThemeId }?.let { entry ->
+                val custom = customThemes.firstOrNull { it.id == entry.id }
+                ThemeSheet(
+                    entry = entry,
+                    active = activeThemeId == entry.id,
+                    onDismiss = { sheetThemeId = null },
+                    onApply = {
+                        if (entry.isPreset) {
+                            settings.applyPresetTheme(entry.id)
+                            editingThemeId = null
+                        } else if (custom != null) {
+                            settings.applyCustomTheme(custom)
+                        }
+                        sheetThemeId = null
+                        refreshAfterThemeChange()
+                    },
+                    onEdit = if (custom != null) {
+                        {
+                            // Editing applies first, so the editor's
+                            // preview and controls edit this theme.
+                            settings.applyCustomTheme(custom)
+                            editingThemeId = custom.id
+                            sheetThemeId = null
+                            refreshAfterThemeChange()
+                        }
+                    } else {
+                        null
+                    },
+                    onDuplicate = {
+                        if (entry.isPreset) {
+                            val created =
+                                settings.createCustomThemeFromPreset(entry.id)
+                            settings.applyCustomTheme(created)
+                            editingThemeId = created.id
+                        } else if (custom != null) {
+                            settings.duplicateCustomTheme(custom)
+                        }
+                        sheetThemeId = null
+                        refreshAfterThemeChange()
+                    },
+                    onDelete = if (custom != null) {
+                        {
+                            sheetThemeId = null
+                            deleteTarget = custom
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
 
             val editingTheme = customThemes.firstOrNull { it.id == editingThemeId }
             if (editingTheme != null) {
@@ -1918,6 +1979,156 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
  * edits are pending until the popup's OK: cancel leaves the theme
  * exactly as it was. The name is edited in place from the title.
  */
+
+/** One row of the Theme Park-style theme list: a preset or a custom theme. */
+private data class ThemeListEntry(
+    val id: String,
+    val name: String,
+    val theme: KeyboardTheme,
+    val backgroundBitmap: Bitmap?,
+    val keyOpacity: Float,
+    val stripOpacity: Float,
+    val backgroundOpacity: Float,
+    val pureBlack: Boolean,
+    val isPreset: Boolean,
+)
+
+/**
+ * A theme as a preview card, Theme Park style: the wallpaper and
+ * colours show as they are, the name sits under the preview, and the
+ * active theme carries a big check over the preview. Tapping opens
+ * the theme's sheet; nothing applies from the card itself.
+ */
+@Composable
+private fun ThemeCard(
+    entry: ThemeListEntry,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box {
+            ThemePreview(
+                theme = entry.theme,
+                backgroundBitmap = entry.backgroundBitmap,
+                keyOpacity = entry.keyOpacity,
+                stripOpacity = entry.stripOpacity,
+                backgroundOpacity = entry.backgroundOpacity,
+                pureBlack = entry.pureBlack,
+                compact = true,
+            )
+            if (active) {
+                // Scrim plus check, so the mark reads over any wallpaper.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CompoundIcon(
+                        iconRes = R.drawable.ic_check,
+                        contentDescription = "使用中",
+                        sizeDp = 56,
+                        tintColor = Color.White,
+                    )
+                }
+            }
+        }
+        Text(
+            entry.name + if (active) "  使用中" else "",
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * The tapped card's bottom sheet, Theme Park style: theme name, the
+ * preview at full size, and the actions along the bottom. Presets
+ * apply or duplicate into an editable custom theme; custom themes
+ * apply (再適用 when already active), edit, duplicate or delete.
+ */
+@Composable
+private fun ThemeSheet(
+    entry: ThemeListEntry,
+    active: Boolean,
+    onDismiss: () -> Unit,
+    onApply: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDuplicate: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        entry.name + if (active) "  使用中" else "",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    ThemePreview(
+                        theme = entry.theme,
+                        backgroundBitmap = entry.backgroundBitmap,
+                        keyOpacity = entry.keyOpacity,
+                        stripOpacity = entry.stripOpacity,
+                        backgroundOpacity = entry.backgroundOpacity,
+                        pureBlack = entry.pureBlack,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onApply,
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (active) "再適用" else "適用") }
+                        if (onEdit != null) {
+                            OutlinedButton(
+                                onClick = onEdit,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("編集") }
+                        }
+                        OutlinedButton(
+                            onClick = onDuplicate,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (entry.isPreset) "複製して編集" else "複製")
+                        }
+                        if (onDelete != null) {
+                            OutlinedButton(
+                                onClick = onDelete,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("削除") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private enum class ThemeEditorTab(val label: String) {
     COLOR("色"),
     WALLPAPER("壁紙"),
@@ -2327,8 +2538,9 @@ private fun CompoundIcon(
     contentDescription: String,
     sizeDp: Int,
     onClick: (() -> Unit)? = null,
+    tintColor: Color? = null,
 ) {
-    val tint = MaterialTheme.colorScheme.onSurface.toArgb()
+    val tint = (tintColor ?: MaterialTheme.colorScheme.onSurface).toArgb()
     AndroidView(
         factory = { context ->
             android.widget.TextView(context).apply {
@@ -2594,6 +2806,7 @@ private fun ThemePreview(
     backgroundOpacity: Float,
     pureBlack: Boolean,
     onMarkerClick: ((ThemeColorSlot) -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     val coloured = if (pureBlack) theme.asPureBlack() else theme
     val faced = coloured.withKeyOpacity(keyOpacity)
@@ -2624,10 +2837,10 @@ private fun ThemePreview(
             )
         }
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(if (compact) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
         ) {
-            Text(
+            if (!compact) Text(
                 "テーマを作成中|",
                 color = Color(coloured.labelColor),
                 style = MaterialTheme.typography.bodyMedium,
@@ -2645,7 +2858,7 @@ private fun ThemePreview(
                             )
                         )
                     )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -2653,7 +2866,12 @@ private fun ThemePreview(
                     Text(
                         candidate,
                         color = Color(coloured.candidateTextColor),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = if (compact) {
+                            MaterialTheme.typography.bodySmall
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        maxLines = 1,
                     )
                 }
                 Box(Modifier.weight(1f))
@@ -2684,7 +2902,7 @@ private fun ThemePreview(
                 }
             }
             for (row in rows) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
                     for ((keyIndex, label) in row.withIndex()) {
                         val face = when {
                             coloured.flatKeys -> Color.Transparent
@@ -2696,7 +2914,7 @@ private fun ThemePreview(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(if (compact) 24.dp else 44.dp)
                                 .clip(
                                     RoundedCornerShape(
                                         (coloured.keyCornerRadiusDp / 1.5f).dp
@@ -2708,7 +2926,12 @@ private fun ThemePreview(
                             Text(
                                 label,
                                 color = Color(coloured.labelColor),
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = if (compact) {
+                                    MaterialTheme.typography.bodySmall
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                maxLines = 1,
                                 textAlign = TextAlign.Center,
                             )
                         }

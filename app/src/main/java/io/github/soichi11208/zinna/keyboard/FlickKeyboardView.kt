@@ -315,6 +315,16 @@ class FlickKeyboardView @JvmOverloads constructor(
          * then types nothing instead of a space nobody asked for.
          */
         var spaceSlideSuppressed: Boolean = false,
+        /** Language-slide travel so far, signed dp (language mode). */
+        var languageSlideDxDp: Float = 0f,
+        /**
+         * Snapped language-slide state: ±1 once the neighbouring
+         * language has slid to the popup's centre, so releasing
+         * switches; 0 while undecided or slid back home.
+         */
+        var languageSlideSnap: Int = 0,
+        /** Carousel track offset in px, eased toward its target each frame. */
+        var languagePopupOffsetPx: Float = 0f,
     )
 
     private var placedKeys: List<PlacedKey> = emptyList()
@@ -482,8 +492,19 @@ class FlickKeyboardView @JvmOverloads constructor(
             }
             // The ↵ mark reads small at label size; draw it larger than the other faces.
             val facePaint = if (isEnter) enterLabelPaint else labelPaint
+            val label = faceLabel(placed.spec)
+            // The language-mode space label ("< 日本語 >") is wider
+            // than the 12-key ␣ slot; shrink just that face to fit
+            // rather than letting it spill over its neighbours.
+            val savedTextSize = facePaint.textSize
+            val labelWidth = facePaint.measureText(label)
+            val available = placed.bounds.width() * 0.92f
+            if (labelWidth > available && labelWidth > 0f) {
+                facePaint.textSize = savedTextSize * available / labelWidth
+            }
             val baseline = placed.bounds.centerY() - (facePaint.descent() + facePaint.ascent()) / 2f
-            canvas.drawText(faceLabel(placed.spec), placed.bounds.centerX(), baseline, facePaint)
+            canvas.drawText(label, placed.bounds.centerX(), baseline, facePaint)
+            facePaint.textSize = savedTextSize
             if (showLongPressHints) {
                 qwertyLongPressSymbol(layout?.id, placed.spec)?.let { hint ->
                     val inset = HINT_INSET_DP * resources.displayMetrics.density
@@ -529,6 +550,11 @@ class FlickKeyboardView @JvmOverloads constructor(
                 isTogglePreviewTouch(touch) -> drawTogglePreview(canvas, touch, radius)
                 isQwertyPlane() -> drawQwertyPressPreview(canvas, touch, radius)
             }
+        }
+
+        // Language-slide carousel popup, above the space key.
+        for (touch in activeTouches.values) {
+            if (isLanguageSlideTouch(touch)) drawLanguageSlidePopup(canvas, touch, radius)
         }
 
         // Guides go on top of every key so a guide near the edge is never clipped by a neighbour.
@@ -638,6 +664,75 @@ class FlickKeyboardView @JvmOverloads constructor(
             (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
         canvas.drawText(label, previewRect.centerX(), baseline, guideLabelPaint)
         guideLabelPaint.textSize = savedSize
+    }
+
+    /** A space press that has started sliding in language mode. */
+    private fun isLanguageSlideTouch(touch: Touch): Boolean =
+        spaceSlideMode == SpaceSlideMode.LANGUAGE &&
+            isLanguagePlane(layout?.id) &&
+            isSpaceKey(touch.key.spec) &&
+            (touch.spaceSlideSuppressed || touch.languageSlideSnap != 0)
+
+    /**
+     * The language-slide popup: fixed above the space key — it
+     * deliberately does not follow the ray, which read as noise —
+     * with the language names on a carousel track inside it. The
+     * track follows the slide travel, so the neighbouring
+     * language scrolls in from the side; past the threshold it
+     * snaps the rest of the way to the centre before release,
+     * and sliding back home scrolls it out again. The arrows at
+     * the edges stay put.
+     */
+    private fun drawLanguageSlidePopup(canvas: Canvas, touch: Touch, radius: Float) {
+        val density = resources.displayMetrics.density
+        val bounds = touch.key.bounds
+        val w = min(LANGUAGE_POPUP_WIDTH_DP * density, width * 0.7f)
+        val h = LANGUAGE_POPUP_HEIGHT_DP * density
+        previewRect.set(
+            bounds.centerX() - w / 2f, bounds.top - h - 8f * density,
+            bounds.centerX() + w / 2f, bounds.top - 8f * density,
+        )
+        clampIntoView(previewRect)
+        guideBackgroundPaint.alpha = 255
+        canvas.drawRoundRect(previewRect, radius, radius, guideBackgroundPaint)
+
+        // Ease the track toward where the gesture says it belongs:
+        // snapped, the neighbour centred; otherwise tracking the
+        // travel, clamped so it never scrolls past halfway unsnapped.
+        val target = if (touch.languageSlideSnap != 0) {
+            touch.languageSlideSnap * w
+        } else {
+            (touch.languageSlideDxDp * density).coerceIn(-w / 2f, w / 2f)
+        }
+        touch.languagePopupOffsetPx +=
+            (target - touch.languagePopupOffsetPx) * LANGUAGE_POPUP_EASE
+        if (kotlin.math.abs(target - touch.languagePopupOffsetPx) > 1f) {
+            postInvalidateOnAnimation()
+        } else {
+            touch.languagePopupOffsetPx = target
+        }
+
+        val current = spaceSlideLanguageName(layout?.id)
+        val other = spaceSlideOtherLanguageName(layout?.id)
+        guideLabelPaint.color = theme.flickGuideSelectedLabelColor
+        val baseline = previewRect.centerY() -
+            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
+        canvas.save()
+        canvas.clipRect(previewRect)
+        // Slots: other | current | other, the track shifted by the
+        // eased offset so a rightward slide brings the left slot in.
+        for ((index, name) in listOf(other, current, other).withIndex()) {
+            val cx = previewRect.centerX() + (index - 1) * w +
+                touch.languagePopupOffsetPx
+            if (cx > previewRect.left - w / 2f && cx < previewRect.right + w / 2f) {
+                canvas.drawText(name, cx, baseline, guideLabelPaint)
+            }
+        }
+        canvas.restore()
+        // Fixed arrows at the edges, over the track.
+        val inset = 18f * density
+        canvas.drawText("<", previewRect.left + inset, baseline, guideLabelPaint)
+        canvas.drawText(">", previewRect.right - inset, baseline, guideLabelPaint)
     }
 
     /** One enlarged label in a bubble above [bounds]. */
@@ -1003,6 +1098,17 @@ class FlickKeyboardView @JvmOverloads constructor(
         val horizontal = kotlin.math.abs(dx) >= kotlin.math.abs(dy)
         if (!horizontal || kotlin.math.abs(dx) < flickThresholdPx) {
             if (touch.spaceSlideSteps == 0) touch.spaceSlideSuppressed = false
+            // A language slide brought back home un-snaps and the
+            // popup settles back on the current language; releasing
+            // then is a cancel (or, fully home, the tap again).
+            if (spaceSlideMode == SpaceSlideMode.LANGUAGE &&
+                touch.languageSlideSnap != 0 &&
+                kotlin.math.abs(dxDp) < SPACE_SLIDE_LANGUAGE_CANCEL_DP
+            ) {
+                touch.languageSlideSnap = 0
+            }
+            touch.languageSlideDxDp = dxDp
+            invalidate()
             return
         }
         touch.spaceSlideSuppressed = true
@@ -1010,19 +1116,16 @@ class FlickKeyboardView @JvmOverloads constructor(
         cancelLongPressTimer()
         when (spaceSlideMode) {
             SpaceSlideMode.LANGUAGE -> {
-                if (isLanguagePlane(layout?.id) &&
-                    kotlin.math.abs(dxDp) >= SPACE_SLIDE_LANGUAGE_THRESHOLD_DP
-                ) {
-                    touch.firedOnPress = true
-                    vibrate(long = true)
-                    listener?.onKeyOutput(
-                        KeyOutput(
-                            label = if (dx < 0) "◀" else "▶",
-                            action = KeyAction.SpaceSlide(if (dx < 0) -1 else 1),
-                        ),
-                        touch.key.spec,
-                        FlickDirection.CENTER,
-                    )
+                // Nothing fires mid-slide any more: the carousel
+                // popup tracks the travel, the neighbouring
+                // language snaps to its centre past the threshold,
+                // and the switch itself happens on release (see
+                // commit). Sliding back home cancels.
+                if (isLanguagePlane(layout?.id)) {
+                    touch.languageSlideDxDp = dxDp
+                    val snap = spaceSlideLanguageSnap(dxDp, touch.languageSlideSnap)
+                    if (snap != 0 && touch.languageSlideSnap == 0) vibrate()
+                    touch.languageSlideSnap = snap
                 }
             }
             SpaceSlideMode.CURSOR -> {
@@ -1116,6 +1219,22 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private fun commit(touch: Touch) {
         if (touch.firedOnPress) return
+        // A snapped language slide switches on release; one that
+        // was slid back home (snap 0) is a cancel.
+        if (touch.languageSlideSnap != 0) {
+            val direction = touch.languageSlideSnap
+            touch.languageSlideSnap = 0
+            vibrate(long = true)
+            listener?.onKeyOutput(
+                KeyOutput(
+                    label = if (direction < 0) "◀" else "▶",
+                    action = KeyAction.SpaceSlide(direction),
+                ),
+                touch.key.spec,
+                FlickDirection.CENTER,
+            )
+            return
+        }
         // A space press that slid (or dragged past the flick
         // threshold) already did its job, or none; releasing it must
         // not also type a space.
@@ -1176,6 +1295,15 @@ class FlickKeyboardView @JvmOverloads constructor(
      * shift is invisible and the next capital looks like a bug.
      */
     private fun faceLabel(spec: KeySpec): String {
+        // Language-slide mode only: the space key carries the
+        // current language and the slide arrows, Samsung-style,
+        // so the gesture advertises itself. Cursor mode keeps
+        // the plain ␣ / 空白 face.
+        if (spaceSlideMode == SpaceSlideMode.LANGUAGE &&
+            isLanguagePlane(layout?.id) && isSpaceKey(spec)
+        ) {
+            return "< ${spaceSlideLanguageName(layout?.id)} >"
+        }
         if (spec.center.action is KeyAction.Shift) {
             return when (shift) {
                 ShiftState.OFF -> spec.faceLabel
@@ -1294,6 +1422,13 @@ class FlickKeyboardView @JvmOverloads constructor(
         private const val OVERLAY_ALPHA = 70f
         private const val RING_ALPHA = 190f
         private const val RING_WIDTH_DP = 2.5f
+
+        /** Language-slide carousel popup, fixed dp (see drawLanguageSlidePopup). */
+        private const val LANGUAGE_POPUP_WIDTH_DP = 220f
+        private const val LANGUAGE_POPUP_HEIGHT_DP = 52f
+
+        /** Per-frame easing of the carousel track toward its target. */
+        private const val LANGUAGE_POPUP_EASE = 0.35f
 
         /** Single-character toggle preview bubble, fixed dp (see drawTogglePreview). */
         private const val TOGGLE_PREVIEW_WIDTH_DP = 76f

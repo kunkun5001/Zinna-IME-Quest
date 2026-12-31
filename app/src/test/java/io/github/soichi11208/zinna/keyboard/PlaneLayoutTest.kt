@@ -32,6 +32,33 @@ class PlaneLayoutTest {
     }
 
     @Test
+    fun threeStateOffRelabelsNumberEntrance() {
+        fun layout(label: String, target: String) = KeyboardLayout(
+            id = "flick_kana",
+            label = "flick_kana",
+            rows = listOf(
+                KeyRow(
+                    listOf(
+                        KeySpec(
+                            center = KeyOutput(label, KeyAction.SwitchLayout(target)),
+                            style = KeyStyle.MODIFIER,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        // Off: the entrance goes to the symbol plane, so it says 記号.
+        val off = withThreeStateSymbolLabel(layout("数字", "flick_symbol"), false)
+        assertEquals("記号", off.rows[0].keys[0].center.label)
+        // On: unchanged, it really opens the number plane.
+        val on = withThreeStateSymbolLabel(layout("数字", "flick_symbol"), true)
+        assertEquals("数字", on.rows[0].keys[0].center.label)
+        // ?123 reads as either and is left alone.
+        val qwerty = withThreeStateSymbolLabel(layout("?123", "qwerty_symbol"), false)
+        assertEquals("?123", qwerty.rows[0].keys[0].center.label)
+    }
+
+    @Test
     fun symbolPlaneLayoutPinsFamily() {
         fun resolve(
             requested: String,

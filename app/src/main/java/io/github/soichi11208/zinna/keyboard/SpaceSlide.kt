@@ -39,12 +39,47 @@ private val ASCII_PLANE_IDS = setOf("flick_ascii", "qwerty_ascii")
 fun isKanaPlane(layoutId: String?): Boolean = layoutId in KANA_PLANE_IDS
 
 /**
+ * The language name shown on the space key (and in the slide
+ * popup) in language mode, Samsung-style: the kana planes are
+ * 日本語， the alphabet planes EN(US).
+ */
+fun spaceSlideLanguageName(layoutId: String?): String =
+    if (isKanaPlane(layoutId)) "日本語" else "EN(US)"
+
+/** The name on the other side of a language slide from [layoutId]. */
+fun spaceSlideOtherLanguageName(layoutId: String?): String =
+    if (isKanaPlane(layoutId)) "EN(US)" else "日本語"
+
+/**
  * Slide distance (dp) before a language switch fires. Deliberately well
  * past the flick threshold: on a Quest panel the ray drifts while
  * pressing, and a language switch from an intended space tap is a much
  * bigger surprise than a space that needed a firmer slide.
  */
 const val SPACE_SLIDE_LANGUAGE_THRESHOLD_DP = 44f
+
+/**
+ * Slide distance (dp) back inside which a snapped language slide
+ * un-snaps. Hysteresis below [SPACE_SLIDE_LANGUAGE_THRESHOLD_DP]:
+ * once the neighbouring language has slid to the centre of the
+ * popup, small ray wobble must not flicker it back, but sliding
+ * most of the way home cancels the switch before release.
+ */
+const val SPACE_SLIDE_LANGUAGE_CANCEL_DP = 28f
+
+/**
+ * Snapped state of a language slide: -1/+1 once the slide has
+ * travelled far enough that the neighbouring language sits at
+ * the centre of the carousel popup (releasing then switches),
+ * 0 while it is still undecided or has been slid back home.
+ * [previous] is the state before this move, for the hysteresis
+ * above. Pure so the feel is testable off-device.
+ */
+fun spaceSlideLanguageSnap(dxDp: Float, previous: Int): Int = when {
+    abs(dxDp) >= SPACE_SLIDE_LANGUAGE_THRESHOLD_DP -> if (dxDp < 0) -1 else 1
+    abs(dxDp) < SPACE_SLIDE_LANGUAGE_CANCEL_DP -> 0
+    else -> previous
+}
 
 /** Slide distance (dp) before the caret starts moving in cursor mode. */
 const val SPACE_SLIDE_CURSOR_THRESHOLD_DP = 30f
@@ -78,6 +113,14 @@ fun spaceSlideCursorSteps(dxDp: Float): Int {
  * number/symbol key of its own (qwerty kana) has its switch key
  * converted into one instead of removed, so symbols stay reachable
  * without the toolbar.
+ *
+ * On the 12-key planes the switch key is not removed but blanked:
+ * taking it out left the bottom row short, and the row re-centred
+ * into a crammed layout nothing like the normal one (seen on
+ * device). An empty face in the same slot — no label, no dimmed
+ * ghost of the old key — keeps every other key where it was, the
+ * way Samsung leaves the slot. The qwerty planes have a wide
+ * space bar to absorb the room, so there the key simply goes.
  */
 fun withoutLanguageSwitchKeys(layout: KeyboardLayout, languageMode: Boolean): KeyboardLayout {
     if (!languageMode || !isLanguagePlane(layout.id)) return layout
@@ -98,6 +141,15 @@ fun withoutLanguageSwitchKeys(layout: KeyboardLayout, languageMode: Boolean): Ke
             keys = row.keys.mapNotNull { key ->
                 when {
                     !isLanguageSwitch(key) -> key
+                    hasSymbolKey && layout.id.startsWith("flick") -> key.copy(
+                        center = KeyOutput(label = "", action = KeyAction.None),
+                        label = null,
+                        left = null,
+                        up = null,
+                        right = null,
+                        down = null,
+                        repeatable = false,
+                    )
                     hasSymbolKey -> null
                     !converted -> {
                         converted = true

@@ -233,6 +233,19 @@ sealed interface KeyAction {
     @Serializable
     @SerialName("settings")
     data object OpenSettings : KeyAction
+
+    /**
+     * A blank key: drawn, occupying its slot, doing nothing.
+     *
+     * Synthesised by the language-slide transform on the 12-key
+     * planes, where removing the 英数／かな key outright collapsed
+     * the bottom row into the centre. The slot stays as an empty
+     * face instead (the Samsung arrangement), so every other key
+     * keeps its place and size.
+     */
+    @Serializable
+    @SerialName("none")
+    data object None : KeyAction
 }
 
 enum class KeyStyle { CHARACTER, MODIFIER, ACTION }

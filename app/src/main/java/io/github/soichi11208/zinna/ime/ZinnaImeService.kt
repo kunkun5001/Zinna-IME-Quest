@@ -64,6 +64,7 @@ import io.github.soichi11208.zinna.keyboard.isLanguagePlane
 import io.github.soichi11208.zinna.keyboard.resolveLayoutRequest
 import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
 import io.github.soichi11208.zinna.keyboard.withoutLanguageSwitchKeys
+import io.github.soichi11208.zinna.keyboard.withThreeStateSymbolLabel
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -1187,6 +1188,9 @@ class ZinnaImeService : InputMethodService() {
 
             // Long-press on a layout-switch key, emitted by the view.
             is KeyAction.OpenSettings -> openSettings()
+
+            // The blank slot left where a language-switch key was.
+            is KeyAction.None -> Unit
         }
         // Anything that is not a character ends the run, so the key after it starts a new one.
         if (output.action !is KeyAction.Input) lastTableKey = null
@@ -1605,9 +1609,12 @@ class ZinnaImeService : InputMethodService() {
      */
     /** Settings-driven layout transforms, applied on every plane load. */
     private fun prepareLayout(layout: KeyboardLayout): KeyboardLayout =
-        withoutLanguageSwitchKeys(
-            withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
-            settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
+        withThreeStateSymbolLabel(
+            withoutLanguageSwitchKeys(
+                withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
+                settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
+            ),
+            settings.threeStateKeyboard,
         )
 
     private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {

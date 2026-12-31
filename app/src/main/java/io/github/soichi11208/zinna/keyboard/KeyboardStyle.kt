@@ -167,6 +167,40 @@ fun resolveThreeStateLayout(requested: String, threeState: Boolean): String =
     }
 
 /**
+ * [layout] with the symbol-plane entrance labelled for the
+ * three-state setting.
+ *
+ * The 12-key layouts hard-code the entrance as 「数字」, which is
+ * what it opens with three states on. With the setting off the
+ * same key goes straight to the symbol plane, but the face still
+ * said 数字 — so the toggle looked broken: the number plane's
+ * entrance was still sitting there. Relabel it 「記号」 when off
+ * so the face says where the key actually goes. The qwerty
+ * 「?123」 already reads as either, so it is left alone.
+ */
+fun withThreeStateSymbolLabel(layout: KeyboardLayout, threeState: Boolean): KeyboardLayout {
+    if (threeState) return layout
+    val rows = layout.rows.map { row ->
+        row.copy(
+            keys = row.keys.map { key ->
+                val target = (key.center.action as? KeyAction.SwitchLayout)?.layoutId
+                if (key.center.label == "数字" &&
+                    (target == "flick_symbol" || target == "qwerty_symbol")
+                ) {
+                    key.copy(
+                        center = key.center.copy(label = "記号"),
+                        label = if (key.label == "数字") "記号" else key.label,
+                    )
+                } else {
+                    key
+                }
+            },
+        )
+    }
+    return if (rows == layout.rows) layout else layout.copy(rows = rows)
+}
+
+/**
  * [layout] with the qwerty comma / period keys removed, when hidden.
  *
  * Only the qwerty planes carry , . as keys of their own (、 。 on kana

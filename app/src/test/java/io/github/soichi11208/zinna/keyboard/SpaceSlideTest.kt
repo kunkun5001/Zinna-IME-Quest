@@ -54,15 +54,15 @@ class SpaceSlideTest {
 
     @Test
     fun languageModeRemovesSwitchKeyWhenSymbolKeyExists() {
-        // 12-key kana: 数字 stays, 英数 goes.
+        // 12-key kana: 数字 stays, 英数 becomes a blank key in the
+        // same slot so the bottom row keeps its shape.
         val kana = layout(
             "flick_kana",
             listOf(switchKey("数字", "flick_symbol"), switchKey("英数", "flick_ascii")),
         )
-        assertEquals(
-            listOf("数字"),
-            labels(withoutLanguageSwitchKeys(kana, languageMode = true)),
-        )
+        val blanked = withoutLanguageSwitchKeys(kana, languageMode = true)
+        assertEquals(listOf("数字", ""), labels(blanked))
+        assertEquals(KeyAction.None, blanked.rows[0].keys[1].center.action)
         // QWERTY ascii: かな (bottom-left) goes, ?123 stays and
         // becomes the leftmost key.
         val ascii = layout(
@@ -85,6 +85,30 @@ class SpaceSlideTest {
             KeyAction.SwitchLayout("qwerty_symbol"),
             converted.rows[0].keys[0].center.action,
         )
+    }
+
+    @Test
+    fun languageSnapThresholdsAndHysteresis() {
+        assertEquals(0, spaceSlideLanguageSnap(0f, 0))
+        assertEquals(0, spaceSlideLanguageSnap(43f, 0))
+        assertEquals(1, spaceSlideLanguageSnap(44f, 0))
+        assertEquals(-1, spaceSlideLanguageSnap(-44f, 0))
+        // Snapped, small wobble keeps the snap; sliding home cancels.
+        assertEquals(1, spaceSlideLanguageSnap(30f, 1))
+        assertEquals(0, spaceSlideLanguageSnap(27f, 1))
+        assertEquals(-1, spaceSlideLanguageSnap(-30f, -1))
+        assertEquals(0, spaceSlideLanguageSnap(-27f, -1))
+        // Crossing to the other side re-snaps that way.
+        assertEquals(-1, spaceSlideLanguageSnap(-50f, 1))
+    }
+
+    @Test
+    fun languageNames() {
+        assertEquals("日本語", spaceSlideLanguageName("flick_kana"))
+        assertEquals("日本語", spaceSlideLanguageName("qwerty_kana"))
+        assertEquals("EN(US)", spaceSlideLanguageName("qwerty_ascii"))
+        assertEquals("EN(US)", spaceSlideOtherLanguageName("flick_kana"))
+        assertEquals("日本語", spaceSlideOtherLanguageName("flick_ascii"))
     }
 
     @Test

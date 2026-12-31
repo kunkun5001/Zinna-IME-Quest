@@ -740,12 +740,11 @@ class FlickKeyboardView @JvmOverloads constructor(
         val current = spaceSlideLanguageName(layout?.id)
         val other = spaceSlideOtherLanguageName(layout?.id)
         guideLabelPaint.color = theme.flickGuideSelectedLabelColor
-        // Same space-bar underline as the key face, under each
-        // name on the track, so the popup reads as the space key
-        // it belongs to while the names scroll.
+        // No space-bar underline in the popup: the mark belongs
+        // on the space key face itself, and repeating it under
+        // the scrolling names only cluttered the carousel.
         val baseline = previewRect.centerY() -
-            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f -
-            guideLabelPaint.textSize * SPACE_MARK_LIFT
+            (guideLabelPaint.descent() + guideLabelPaint.ascent()) / 2f
         canvas.save()
         canvas.clipRect(previewRect)
         // Slots: other | current | other, the track shifted by the
@@ -755,14 +754,6 @@ class FlickKeyboardView @JvmOverloads constructor(
                 touch.languagePopupOffsetPx
             if (cx > previewRect.left - w / 2f && cx < previewRect.right + w / 2f) {
                 canvas.drawText(name, cx, baseline, guideLabelPaint)
-                drawSpaceMark(
-                    canvas,
-                    centerX = cx,
-                    baseline = baseline,
-                    textSize = guideLabelPaint.textSize,
-                    width = guideLabelPaint.measureText(name) * 1.15f,
-                    color = guideLabelPaint.color,
-                )
             }
         }
         canvas.restore()

@@ -111,6 +111,13 @@ class SettingsActivity : ComponentActivity() {
     companion object {
         /** SettingsCategory name to open at, e.g. from the voice bar. */
         const val EXTRA_CATEGORY = "category"
+
+        /**
+         * Open 外観 with the active custom theme already in the
+         * editor (the toolbar theme shortcut). With a preset active
+         * there is nothing to edit yet, so the theme list shows.
+         */
+        const val EXTRA_EDIT_ACTIVE_THEME = "edit_active_theme"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -126,6 +133,7 @@ class SettingsActivity : ComponentActivity() {
                     SettingsScreen(
                         Modifier.padding(padding),
                         intent?.getStringExtra(EXTRA_CATEGORY),
+                        intent?.getBooleanExtra(EXTRA_EDIT_ACTIVE_THEME, false) == true,
                     )
                 }
             }
@@ -249,7 +257,11 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: String? = null) {
+private fun SettingsScreen(
+    modifier: Modifier = Modifier,
+    initialCategory: String? = null,
+    editActiveTheme: Boolean = false,
+) {
     val context = LocalContext.current
     val repository = remember { LayoutRepository(context) }
     val engineStatus = remember { describeEngine(context) }
@@ -309,7 +321,7 @@ private fun SettingsScreen(modifier: Modifier = Modifier, initialCategory: Strin
                 SettingsCategory.COMMON -> CommonCard()
                 SettingsCategory.QWERTY -> QwertyCard()
                 SettingsCategory.VOICE -> VoiceCard()
-                SettingsCategory.APPEARANCE -> AppearanceCard()
+                SettingsCategory.APPEARANCE -> AppearanceCard(editActiveTheme)
                 SettingsCategory.CLIPBOARD -> ClipboardCard()
                 SettingsCategory.DICTIONARY -> {
                     UserDictionaryCard()
@@ -1488,7 +1500,7 @@ private fun VoiceCard() {
  * re-reads settings when its input view starts.
  */
 @Composable
-private fun AppearanceCard() {
+private fun AppearanceCard(editActiveTheme: Boolean = false) {
     val context = LocalContext.current
     val settings = remember { ImeSettings(context) }
 
@@ -1511,7 +1523,14 @@ private fun AppearanceCard() {
     remember { settings.ensureCustomThemeMigrated(legacyBaseTheme) }
     var themesVersion by remember { mutableStateOf(0) }
     var activeThemeId by remember { mutableStateOf(settings.activeThemeId) }
-    var editingThemeId by remember { mutableStateOf<String?>(null) }
+    // The toolbar theme shortcut lands here with the active custom
+    // theme already open in the editor. Migration above has run by
+    // now, so an upgraded install's マイテーマ is found too.
+    var editingThemeId by remember {
+        mutableStateOf<String?>(
+            if (editActiveTheme) settings.activeCustomTheme()?.id else null,
+        )
+    }
     var deleteTarget by remember { mutableStateOf<CustomTheme?>(null) }
 
     fun refreshAfterThemeChange() {

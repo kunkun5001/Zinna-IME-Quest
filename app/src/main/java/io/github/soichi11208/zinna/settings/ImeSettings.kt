@@ -578,8 +578,10 @@ class ImeSettings(context: Context) {
     }
 
     private fun decodeToolbarIds(stored: String?): List<String> =
-        stored?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-            ?.distinct() ?: emptyList()
+        migrateToolbarItemIds(
+            stored?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: emptyList(),
+        )
 
     /**
      * One-time split of the old single toolbar list into left + right.
@@ -962,6 +964,19 @@ class ImeSettings(context: Context) {
         val DEFAULT_TOOLBAR_ITEMS =
             listOf("clipboard", "undo", "settings", "symbols")
         val DEFAULT_TOOLBAR_RIGHT_ITEMS = listOf("voice")
+
+        /**
+         * Renames retired toolbar item ids in a saved list.
+         *
+         * The key-opacity item ("opacity") was replaced by the theme
+         * shortcut ("theme"): a saved placement keeps its slot and
+         * becomes the shortcut, rather than leaving a dead id that
+         * silently renders nothing. Unknown ids pass through (the
+         * strip already skips ids it does not know). Pure so the
+         * rule can be tested without SharedPreferences.
+         */
+        fun migrateToolbarItemIds(ids: List<String>): List<String> =
+            ids.map { if (it == "opacity") "theme" else it }.distinct()
 
         /**
          * Splits a pre-right-area saved toolbar list into (left, right).

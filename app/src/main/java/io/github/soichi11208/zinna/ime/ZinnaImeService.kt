@@ -46,7 +46,6 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
@@ -454,6 +453,22 @@ class ZinnaImeService : InputMethodService() {
                     .putExtra(SettingsActivity.EXTRA_CATEGORY, "VOICE")
             )
         }.onFailure { Log.w(TAG, "could not open voice settings", it) }
+    }
+
+    /**
+     * The toolbar theme shortcut: straight to 外観 with the active
+     * custom theme open in the editor (or the theme list when a
+     * preset is active, where 複製して編集 is one tap away).
+     */
+    private fun openThemeSettings() {
+        runCatching {
+            startActivity(
+                Intent(this, SettingsActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(SettingsActivity.EXTRA_CATEGORY, "APPEARANCE")
+                    .putExtra(SettingsActivity.EXTRA_EDIT_ACTIVE_THEME, true)
+            )
+        }.onFailure { Log.w(TAG, "could not open theme settings", it) }
     }
 
     /** Opens the settings screen. From a service this needs a new task. */
@@ -1985,11 +2000,13 @@ class ZinnaImeService : InputMethodService() {
             }
             rebuildInputView()
         },
-        ToolbarItem(
-            "opacity",
-            "キー不透明度 ${(settings.keyOpacity * 100).toInt()}%",
-            R.drawable.ic_opacity,
-        ) { showOpacityPanel() },
+        // Shortcut straight into theme editing. This replaced the
+        // key-opacity slider item; saved placements of the old item
+        // become this one (see ImeSettings.migrateToolbarItemIds).
+        // Opacity itself is edited in 外観 / the theme editor.
+        ToolbarItem("theme", "テーマ編集", R.drawable.ic_theme) {
+            openThemeSettings()
+        },
         ToolbarItem("symbols", "記号", R.drawable.ic_symbols) {
             val qwerty = layout?.id?.startsWith("qwerty") == true
             switchLayout(if (qwerty) "qwerty_symbol" else "flick_symbol")
@@ -2781,48 +2798,6 @@ class ZinnaImeService : InputMethodService() {
             }
         }
         finishToolbarEditDrop(left, right)
-    }
-
-    /**
-     * Key-opacity adjustment, opened by its toolbar/menu item: the one
-     * former quick-settings element that needs a slider rather than a
-     * tap-to-cycle. Applied on release so dragging does not rebuild
-     * the keyboard under the ray.
-     */
-    private fun showOpacityPanel() {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(4), dp(16), dp(16))
-        }
-        val opacityLabel = TextView(this).apply {
-            text = "キー不透明度  ${(settings.keyOpacity * 100).toInt()}%"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, theme.labelSizeSp)
-            setTextColor(theme.candidateTextColor)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        column.addView(opacityLabel)
-        column.addView(SeekBar(this).apply {
-            max = ((ImeSettings.MAX_KEY_OPACITY - ImeSettings.MIN_KEY_OPACITY) * 100).toInt()
-            progress = ((settings.keyOpacity - ImeSettings.MIN_KEY_OPACITY) * 100)
-                .toInt().coerceIn(0, max)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    opacityLabel.text =
-                        "キー不透明度  ${value + (ImeSettings.MIN_KEY_OPACITY * 100).toInt()}%"
-                }
-
-                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-
-                override fun onStopTrackingTouch(bar: SeekBar?) {
-                    settings.keyOpacity =
-                        ImeSettings.MIN_KEY_OPACITY + (bar?.progress ?: 0) / 100f
-                    rebuildInputView()
-                    showOpacityPanel()
-                }
-            })
-        })
-        showOverlay("キー不透明度", null, ScrollView(this).apply { addView(column) })
     }
 
     /** Rebuilds the input view after a toolbar-item setting change. */

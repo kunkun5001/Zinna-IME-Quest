@@ -77,6 +77,31 @@ class InputSettingsTest {
     }
 
     @Test
+    fun toolbarOpacityItemBecomesThemeShortcut() {
+        // The retired key-opacity item keeps its slot as the theme
+        // shortcut; other ids and order are untouched.
+        assertEquals(
+            listOf("clipboard", "theme", "voice"),
+            ImeSettings.migrateToolbarItemIds(
+                listOf("clipboard", "opacity", "voice"),
+            ),
+        )
+        // Already having the shortcut does not duplicate it.
+        assertEquals(
+            listOf("theme"),
+            ImeSettings.migrateToolbarItemIds(listOf("opacity", "theme")),
+        )
+        assertEquals(
+            listOf("clipboard"),
+            ImeSettings.migrateToolbarItemIds(listOf("clipboard")),
+        )
+        assertEquals(
+            emptyList<String>(),
+            ImeSettings.migrateToolbarItemIds(emptyList()),
+        )
+    }
+
+    @Test
     fun spaceBehaviorFallback() {
         assertEquals(SpaceKeyBehavior.CONVERT, SpaceKeyBehavior.of(null))
         assertEquals(SpaceKeyBehavior.CONVERT, SpaceKeyBehavior.of("NONSENSE"))

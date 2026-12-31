@@ -32,6 +32,84 @@ class PlaneLayoutTest {
     }
 
     @Test
+    fun symbolPlaneLayoutPinsFamily() {
+        fun resolve(
+            requested: String,
+            symbol: SymbolPlaneLayout,
+            threeState: Boolean = false,
+            current: String? = "flick_kana",
+        ) = resolveLayoutRequest(
+            requested,
+            PlaneLayout.TWELVE_KEY,
+            PlaneLayout.QWERTY,
+            symbol,
+            threeState,
+            current,
+        )
+
+        // FOLLOW keeps the requested family (historical behaviour).
+        assertEquals("flick_symbol", resolve("flick_symbol", SymbolPlaneLayout.FOLLOW))
+        assertEquals("qwerty_symbol", resolve("qwerty_symbol", SymbolPlaneLayout.FOLLOW))
+        // Always QWERTY: same page, qwerty family.
+        assertEquals("qwerty_symbol", resolve("flick_symbol", SymbolPlaneLayout.QWERTY))
+        assertEquals("qwerty_symbol2", resolve("flick_symbol2", SymbolPlaneLayout.QWERTY))
+        assertEquals("qwerty_number", resolve("flick_number", SymbolPlaneLayout.QWERTY))
+        // Always 12-key: the mirror image.
+        assertEquals("flick_symbol", resolve("qwerty_symbol", SymbolPlaneLayout.TWELVE_KEY))
+        assertEquals("flick_symbol2", resolve("qwerty_symbol2", SymbolPlaneLayout.TWELVE_KEY))
+        // Kana/alphabet requests still follow the per-plane choices.
+        assertEquals("flick_kana", resolve("qwerty_kana", SymbolPlaneLayout.QWERTY))
+        assertEquals("qwerty_ascii", resolve("flick_ascii", SymbolPlaneLayout.TWELVE_KEY))
+        assertEquals("my_layout", resolve("my_layout", SymbolPlaneLayout.QWERTY))
+    }
+
+    @Test
+    fun threeStateWithSymbolPlaneChoice() {
+        fun resolve(
+            requested: String,
+            symbol: SymbolPlaneLayout,
+            current: String?,
+        ) = resolveLayoutRequest(
+            requested,
+            PlaneLayout.TWELVE_KEY,
+            PlaneLayout.TWELVE_KEY,
+            symbol,
+            threeState = true,
+            currentLayoutId = current,
+        )
+
+        // From kana, 数字 opens the number plane of the pinned family.
+        assertEquals(
+            "qwerty_number",
+            resolve("flick_symbol", SymbolPlaneLayout.QWERTY, "flick_kana"),
+        )
+        assertEquals(
+            "flick_number",
+            resolve("flick_symbol", SymbolPlaneLayout.FOLLOW, "flick_kana"),
+        )
+        // From the number plane, ?123 reaches symbols instead of
+        // looping back onto the number plane.
+        assertEquals(
+            "qwerty_symbol",
+            resolve("qwerty_symbol", SymbolPlaneLayout.QWERTY, "qwerty_number"),
+        )
+        assertEquals(
+            "qwerty_symbol",
+            resolve("qwerty_symbol", SymbolPlaneLayout.FOLLOW, "qwerty_number"),
+        )
+        // From a symbol page, the page-1 request is navigation.
+        assertEquals(
+            "flick_symbol",
+            resolve("flick_symbol", SymbolPlaneLayout.FOLLOW, "flick_symbol2"),
+        )
+        // Symbol2 is never intercepted by three-state.
+        assertEquals(
+            "qwerty_symbol2",
+            resolve("flick_symbol2", SymbolPlaneLayout.QWERTY, "qwerty_number"),
+        )
+    }
+
+    @Test
     fun commaPeriodKeysHideOnQwertyOnly() {
         fun layout(id: String, labels: List<String>) = KeyboardLayout(
             id = id,

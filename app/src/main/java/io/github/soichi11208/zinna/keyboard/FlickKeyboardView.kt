@@ -230,6 +230,14 @@ class FlickKeyboardView @JvmOverloads constructor(
     /** Whether same-key presses cycle (toggle / both input modes). */
     var toggleEnabled: Boolean = false
 
+    /**
+     * What a sideways slide on the space key does: switch language
+     * (Samsung) or walk the caret (Gboard). See [SpaceSlideMode].
+     * Either way a plain tap still types space/convert on release,
+     * and holding still repeats.
+     */
+    var spaceSlideMode: SpaceSlideMode = SpaceSlideMode.CURSOR
+
     /** Settle window for the toggle preview's cycle tracking. */
     var toggleConfirmDelayMs: Long = 1000L
 
@@ -299,6 +307,14 @@ class FlickKeyboardView @JvmOverloads constructor(
         val downTimeMs: Long = SystemClock.uptimeMillis(),
         /** Toggle cycle position this press lands on, or -1. */
         var toggleIndex: Int = -1,
+        /** Caret steps this space slide has already emitted (cursor mode). */
+        var spaceSlideSteps: Int = 0,
+        /**
+         * The press travelled too far to count as a space tap: a slide
+         * fired, or the ray dragged past the flick threshold. Release
+         * then types nothing instead of a space nobody asked for.
+         */
+        var spaceSlideSuppressed: Boolean = false,
     )
 
     private var placedKeys: List<PlacedKey> = emptyList()
@@ -935,7 +951,15 @@ class FlickKeyboardView @JvmOverloads constructor(
             }
         }
 
-        if (key.spec.repeatable) {
+        if (isSpaceKey(key.spec)) {
+            // The space key is repeatable in the layouts, but firing on
+            // press would insert a space (or convert) before a slide
+            // could mean anything. So it fires on release like a
+            // character key, and only a hold that never slid starts
+            // repeating — first emission at the long-press time, then
+            // at the repeat interval, as a held space always did.
+            scheduleSpaceHold(touch)
+        } else if (key.spec.repeatable) {
             // Repeatable keys fire on press, not on release. Backspace has to delete the moment it
             // is touched, and firing again on release would delete one extra character after every
             // hold. Character keys keep firing on release, because the flick is not resolved until
@@ -948,8 +972,104 @@ class FlickKeyboardView @JvmOverloads constructor(
         return true
     }
 
+    /** Space and 空白（convert) keys: the ones a sideways slide acts on. */
+    private fun isSpaceKey(spec: KeySpec): Boolean =
+        spec.center.action is KeyAction.Space ||
+            spec.center.action is KeyAction.Convert
+
+    /**
+     * Sideways slide on the space key.
+     *
+     * Inside the flick threshold the press is still a tap. Past it the
+     * tap is suppressed (dragging off a key types nothing, as flick
+     * keys already behaved), and further travel fires the slide:
+     * language mode switches once at its larger threshold, and only
+     * between the kana/alphabet planes; cursor mode emits one step
+     * per [SPACE_SLIDE_CURSOR_STEP_DP], tracking back as the ray
+     * returns. Sliding back inside the threshold before anything
+     * fired restores the tap.
+     */
+    private fun onSpaceSlideMove(touch: Touch, x: Float, y: Float) {
+        val dx = x - touch.downX
+        val dy = y - touch.downY
+        // A hold that already started repeating is a held space, not
+        // the beginning of a slide; sliding away just stops the repeat.
+        if (touch.firedOnPress) {
+            if (kotlin.math.abs(dx) >= flickThresholdPx) cancelRepeat()
+            return
+        }
+        val density = resources.displayMetrics.density
+        val dxDp = dx / density
+        val horizontal = kotlin.math.abs(dx) >= kotlin.math.abs(dy)
+        if (!horizontal || kotlin.math.abs(dx) < flickThresholdPx) {
+            if (touch.spaceSlideSteps == 0) touch.spaceSlideSuppressed = false
+            return
+        }
+        touch.spaceSlideSuppressed = true
+        cancelRepeat()
+        cancelLongPressTimer()
+        when (spaceSlideMode) {
+            SpaceSlideMode.LANGUAGE -> {
+                if (isLanguagePlane(layout?.id) &&
+                    kotlin.math.abs(dxDp) >= SPACE_SLIDE_LANGUAGE_THRESHOLD_DP
+                ) {
+                    touch.firedOnPress = true
+                    vibrate(long = true)
+                    listener?.onKeyOutput(
+                        KeyOutput(
+                            label = if (dx < 0) "◀" else "▶",
+                            action = KeyAction.SpaceSlide(if (dx < 0) -1 else 1),
+                        ),
+                        touch.key.spec,
+                        FlickDirection.CENTER,
+                    )
+                }
+            }
+            SpaceSlideMode.CURSOR -> {
+                val steps = spaceSlideCursorSteps(dxDp)
+                var delta = steps - touch.spaceSlideSteps
+                touch.spaceSlideSteps = steps
+                while (delta != 0) {
+                    val direction = if (delta < 0) -1 else 1
+                    listener?.onKeyOutput(
+                        KeyOutput(
+                            label = if (direction < 0) "◀" else "▶",
+                            action = KeyAction.SpaceSlide(direction),
+                        ),
+                        touch.key.spec,
+                        FlickDirection.CENTER,
+                    )
+                    delta -= direction
+                }
+            }
+        }
+        invalidate()
+    }
+
+    /**
+     * Held space: first emission at the long-press time (release
+     * before that is the tap), then repeats. A slide cancels this
+     * via [cancelRepeat] before it can fire.
+     */
+    private fun scheduleSpaceHold(touch: Touch) {
+        val runnable = Runnable {
+            repeatRunnable = null
+            if (!activeTouches.values.contains(touch)) return@Runnable
+            if (touch.spaceSlideSuppressed || touch.firedOnPress) return@Runnable
+            touch.firedOnPress = true
+            emit(touch)
+            scheduleRepeat(touch.key.spec)
+        }
+        repeatRunnable = runnable
+        handler.postDelayed(runnable, longPressMs)
+    }
+
     private fun onPointerMove(pointerId: Int, x: Float, y: Float) {
         val touch = activeTouches[pointerId] ?: return
+        if (isSpaceKey(touch.key.spec)) {
+            onSpaceSlideMove(touch, x, y)
+            return
+        }
         // Sliding well away from the key while a long-press symbol is
         // previewed cancels the symbol; releasing then types the letter.
         if (touch.longPressPreview != null) {
@@ -996,6 +1116,10 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private fun commit(touch: Touch) {
         if (touch.firedOnPress) return
+        // A space press that slid (or dragged past the flick
+        // threshold) already did its job, or none; releasing it must
+        // not also type a space.
+        if (touch.spaceSlideSuppressed) return
         val preview = touch.longPressPreview
         if (preview != null) {
             touch.longPressPreview = null

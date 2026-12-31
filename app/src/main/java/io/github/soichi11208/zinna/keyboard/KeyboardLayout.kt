@@ -183,6 +183,20 @@ sealed interface KeyAction {
     @SerialName("cursor")
     data class MoveCursor(val delta: Int) : KeyAction
 
+    /**
+     * A sideways slide on the space key, one emission per step.
+     *
+     * [direction] is -1 (left) or +1 (right). What it means — switch
+     * language, or move the caret one step — is the service's call
+     * from the space-slide setting; the view only reports the
+     * gesture. Not bound in any layout JSON: the view synthesises it
+     * when a Space/Convert key is slid past the threshold, and the
+     * tap that would have fired on release is suppressed.
+     */
+    @Serializable
+    @SerialName("space_slide")
+    data class SpaceSlide(val direction: Int) : KeyAction
+
     /** Switch to another layout by id, e.g. from kana to the alphabet plane. */
     @Serializable
     @SerialName("layout")

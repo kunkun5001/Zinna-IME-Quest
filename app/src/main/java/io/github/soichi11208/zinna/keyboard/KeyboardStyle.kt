@@ -77,6 +77,78 @@ fun resolvePlaneLayout(requested: String, kana: PlaneLayout, ascii: PlaneLayout)
     }
 
 /**
+ * Which layout family the symbol (and number) planes use, chosen
+ * independently of the kana/alphabet planes.
+ *
+ * [FOLLOW] is the historical behaviour: the symbol plane matches the
+ * family of the plane it was opened from. [QWERTY] and [TWELVE_KEY]
+ * pin it, so e.g. a 12-key kana user can still get the qwerty symbol
+ * grid. The default is [FOLLOW] so existing installs look unchanged.
+ */
+enum class SymbolPlaneLayout {
+    FOLLOW,
+    QWERTY,
+    TWELVE_KEY;
+
+    companion object {
+        fun of(name: String?): SymbolPlaneLayout =
+            entries.firstOrNull { it.name == name } ?: FOLLOW
+    }
+}
+
+private val SYMBOL_AREA_IDS = setOf(
+    "flick_symbol", "qwerty_symbol",
+    "flick_symbol2", "qwerty_symbol2",
+    "flick_number", "qwerty_number",
+)
+
+/**
+ * The layout to actually show for a switch request, combining the
+ * per-plane choices, the symbol-plane choice and the three-state
+ * setting.
+ *
+ * Kana/alphabet requests resolve through [resolvePlaneLayout]. Symbol
+ * area requests (symbol pages and the number plane) are re-familied
+ * per [symbolPlane]: FOLLOW keeps the requested family, the pinned
+ * choices swap flick/qwerty while keeping the same page (symbol,
+ * symbol2, number).
+ *
+ * Three-state turns a symbol request into the number plane, but only
+ * from a kana/alphabet plane. From the number plane itself the same
+ * request is how symbols are reached （数字面からもう1タップ), and from
+ * a symbol page it is page navigation — intercepting those made the
+ * qwerty number plane's ?123 key loop back onto itself and symbols
+ * unreachable. [currentLayoutId] is the plane showing when the
+ * request was made, or null when unknown (treated as kana/alphabet,
+ * the old behaviour).
+ */
+fun resolveLayoutRequest(
+    requested: String,
+    kana: PlaneLayout,
+    ascii: PlaneLayout,
+    symbolPlane: SymbolPlaneLayout,
+    threeState: Boolean,
+    currentLayoutId: String?,
+): String {
+    if (requested !in SYMBOL_AREA_IDS) {
+        return resolvePlaneLayout(requested, kana, ascii)
+    }
+    val page = requested.substringAfter('_')
+    val family = when (symbolPlane) {
+        SymbolPlaneLayout.FOLLOW -> requested.substringBefore('_')
+        SymbolPlaneLayout.QWERTY -> "qwerty"
+        SymbolPlaneLayout.TWELVE_KEY -> "flick"
+    }
+    val fromSymbolArea = currentLayoutId in SYMBOL_AREA_IDS
+    val targetPage = if (threeState && page == "symbol" && !fromSymbolArea) {
+        "number"
+    } else {
+        page
+    }
+    return "${family}_$targetPage"
+}
+
+/**
  * The layout a symbol-plane request lands on under the three-state setting.
  *
  * With three states （かな／英数／数字） on, 数字 / ?123 opens the dedicated

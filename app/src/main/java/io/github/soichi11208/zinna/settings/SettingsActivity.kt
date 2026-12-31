@@ -78,7 +78,9 @@ import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.InputMode
 import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
+import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
+import io.github.soichi11208.zinna.keyboard.SymbolPlaneLayout
 import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
@@ -770,6 +772,8 @@ private fun InputJapaneseCard() {
     var spaceBehavior by remember { mutableStateOf(settings.spaceKeyBehavior) }
     var halfWidthSpace by remember { mutableStateOf(settings.halfWidthSpaceAlways) }
     var threeState by remember { mutableStateOf(settings.threeStateKeyboard) }
+    var spaceSlide by remember { mutableStateOf(settings.spaceSlideMode) }
+    var symbolPlane by remember { mutableStateOf(settings.symbolPlaneLayout) }
     var placement by remember { mutableStateOf(settings.keyboardPlacement) }
     var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
     var learning by remember { mutableStateOf(settings.learningEnabled) }
@@ -984,6 +988,40 @@ private fun InputJapaneseCard() {
                     threeState = it
                     settings.threeStateKeyboard = it
                 },
+            )
+
+            Text("スペースバーのスライド", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "スペースキー（12キー面の␣、かなQWERTYの空白も）を左右にスライドしたときの動作。" +
+                    "言語切り替えはSamsung式で、かな⇔英数を切り替え、英数／かなキーが消えて" +
+                    "数字・記号キーだけが残ります（記号・数字面ではスライド切り替えしません）。" +
+                    "カーソル移動はGboard式で、スライドした分だけカーソルが動き、切り替えキーは残ります。" +
+                    "タップの変換／空白はどちらでも今まで通りです",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            CompactChoiceRow(
+                options = listOf(
+                    SpaceSlideMode.LANGUAGE to "言語切り替え",
+                    SpaceSlideMode.CURSOR to "カーソル移動",
+                ),
+                selected = spaceSlide,
+                onSelect = { spaceSlide = it; settings.spaceSlideMode = it },
+            )
+
+            Text("記号面のレイアウト", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "記号面（数字面も含む）の配列を、かな面・英数面とは独立に選べます。" +
+                    "追従は開いた面の配列に合わせる今までの動作です",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            CompactChoiceRow(
+                options = listOf(
+                    SymbolPlaneLayout.FOLLOW to "追従",
+                    SymbolPlaneLayout.QWERTY to "常にQWERTY",
+                    SymbolPlaneLayout.TWELVE_KEY to "常に12キー",
+                ),
+                selected = symbolPlane,
+                onSelect = { symbolPlane = it; settings.symbolPlaneLayout = it },
             )
 
             HorizontalDivider()

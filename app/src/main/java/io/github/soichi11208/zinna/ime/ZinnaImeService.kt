@@ -59,8 +59,12 @@ import io.github.soichi11208.zinna.keyboard.FlowLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardWindowLayout
 import io.github.soichi11208.zinna.keyboard.totalHeightCapPx
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
-import io.github.soichi11208.zinna.keyboard.resolveThreeStateLayout
+import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
+import io.github.soichi11208.zinna.keyboard.isKanaPlane
+import io.github.soichi11208.zinna.keyboard.isLanguagePlane
+import io.github.soichi11208.zinna.keyboard.resolveLayoutRequest
 import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
+import io.github.soichi11208.zinna.keyboard.withoutLanguageSwitchKeys
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -74,7 +78,6 @@ import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.KeyboardPanelView
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
-import io.github.soichi11208.zinna.keyboard.resolvePlaneLayout
 import io.github.soichi11208.zinna.keyboard.withToggleInput
 import io.github.soichi11208.zinna.settings.ImeSettings
 import io.github.soichi11208.zinna.settings.SettingsActivity
@@ -854,6 +857,7 @@ class ZinnaImeService : InputMethodService() {
             guideStyle = guideStyleFor(loaded)
             flickEnabled = settings.inputMode.usesFlick
             toggleEnabled = settings.inputMode.usesToggle
+            spaceSlideMode = settings.spaceSlideMode
             toggleConfirmDelayMs = settings.toggleConfirmDelayMs.toLong()
             keyAnimationsEnabled = settings.keyAnimationEnabled
             flickThresholdDp = settings.flickThresholdDp
@@ -1152,6 +1156,8 @@ class ZinnaImeService : InputMethodService() {
             is KeyAction.Enter -> handleEnter()
 
             is KeyAction.MoveCursor -> handleCursorMove(action.delta)
+
+            is KeyAction.SpaceSlide -> handleSpaceSlide(action.direction)
 
             is KeyAction.SwitchLayout -> switchLayout(action.layoutId)
 
@@ -1495,20 +1501,62 @@ class ZinnaImeService : InputMethodService() {
             return
         }
         // Outside a composition, move the editor caret instead.
+        moveEditorCaret(delta)
+    }
+
+    /** Moves the editor caret by [delta] characters, clamped to the text. */
+    private fun moveEditorCaret(delta: Int) {
         val ic = currentInputConnection ?: return
         val extracted = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return
         val target = (extracted.selectionStart + delta).coerceIn(0, extracted.text?.length ?: 0)
         ic.setSelection(target, target)
     }
 
+    /**
+     * A sideways slide on the space key, one emission per step.
+     *
+     * Language mode toggles kana/alphabet whichever way the slide
+     * went — with two languages, Samsung's next/previous cycle lands
+     * on the other one either way — and only from those planes; the
+     * symbol/number planes keep their return keys instead. Cursor
+     * mode walks the editor caret a step per emission, committing
+     * any composition first (like the cursor pad) so the caret the
+     * user sees is the one that moves, rather than mozc's segment
+     * focus wrapping inside a half-typed word.
+     */
+    private fun handleSpaceSlide(direction: Int) {
+        when (settings.spaceSlideMode) {
+            SpaceSlideMode.LANGUAGE -> {
+                if (!isLanguagePlane(layout?.id)) return
+                switchLayout(
+                    if (isKanaPlane(layout?.id)) {
+                        settings.asciiPlaneLayout.asciiLayoutId
+                    } else {
+                        settings.kanaPlaneLayout.kanaLayoutId
+                    },
+                )
+            }
+            SpaceSlideMode.CURSOR -> {
+                if (isComposing) {
+                    render(session.submit())
+                    lastTableKey = null
+                    keyboardView?.resetTogglePreview()
+                }
+                moveEditorCaret(direction)
+            }
+        }
+    }
+
     private fun switchLayout(layoutId: String) {
         // The layouts point inside their own family; the user's style decides which family the
         // kana and alphabet planes actually come from, so every switch goes through it.
-        val resolved = resolveThreeStateLayout(
-            resolvePlaneLayout(
-                layoutId, settings.kanaPlaneLayout, settings.asciiPlaneLayout
-            ),
-            settings.threeStateKeyboard,
+        val resolved = resolveLayoutRequest(
+            requested = layoutId,
+            kana = settings.kanaPlaneLayout,
+            ascii = settings.asciiPlaneLayout,
+            symbolPlane = settings.symbolPlaneLayout,
+            threeState = settings.threeStateKeyboard,
+            currentLayoutId = layout?.id,
         )
         val next = repository.loadLayout(resolved)?.let { prepareLayout(it) }
         if (next == null) {
@@ -1542,7 +1590,10 @@ class ZinnaImeService : InputMethodService() {
      */
     /** Settings-driven layout transforms, applied on every plane load. */
     private fun prepareLayout(layout: KeyboardLayout): KeyboardLayout =
-        withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys)
+        withoutLanguageSwitchKeys(
+            withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
+            settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
+        )
 
     private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {
         if (!settings.qwertyNumberRow) return layout

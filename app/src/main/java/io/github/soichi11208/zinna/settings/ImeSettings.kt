@@ -8,7 +8,9 @@ import io.github.soichi11208.zinna.keyboard.KeyboardAlignment
 import io.github.soichi11208.zinna.keyboard.KeyboardPlacement
 import io.github.soichi11208.zinna.keyboard.KeyboardStyle
 import io.github.soichi11208.zinna.keyboard.PlaneLayout
+import io.github.soichi11208.zinna.keyboard.SpaceSlideMode
 import io.github.soichi11208.zinna.keyboard.SpareSpaceMode
+import io.github.soichi11208.zinna.keyboard.SymbolPlaneLayout
 import io.github.soichi11208.zinna.theme.CustomTheme
 import io.github.soichi11208.zinna.theme.CustomThemeStore
 import io.github.soichi11208.zinna.theme.KeyboardTheme
@@ -350,6 +352,31 @@ class ImeSettings(context: Context) {
         get() = prefs.getBoolean(KEY_THREE_STATE, true)
         set(value) {
             prefs.edit().putBoolean(KEY_THREE_STATE, value).apply()
+            bumpRevision()
+        }
+
+    /**
+     * What sliding sideways on the space key does: switch language
+     * (Samsung, switch keys disappear) or move the caret (Gboard,
+     * switch keys stay). See [SpaceSlideMode]; cursor is the default
+     * because it leaves the layout untouched.
+     */
+    var spaceSlideMode: SpaceSlideMode
+        get() = SpaceSlideMode.of(prefs.getString(KEY_SPACE_SLIDE_MODE, null))
+        set(value) {
+            prefs.edit().putString(KEY_SPACE_SLIDE_MODE, value.name).apply()
+            bumpRevision()
+        }
+
+    /**
+     * Layout family for the symbol/number planes, independent of the
+     * kana/alphabet planes. See [SymbolPlaneLayout]; FOLLOW (the
+     * historical behaviour) is the default.
+     */
+    var symbolPlaneLayout: SymbolPlaneLayout
+        get() = SymbolPlaneLayout.of(prefs.getString(KEY_SYMBOL_PLANE_LAYOUT, null))
+        set(value) {
+            prefs.edit().putString(KEY_SYMBOL_PLANE_LAYOUT, value.name).apply()
             bumpRevision()
         }
 
@@ -913,6 +940,8 @@ class ImeSettings(context: Context) {
         private const val KEY_QWERTY_LONG_PRESS_HINTS = "qwerty_long_press_hints"
         private const val KEY_HALF_WIDTH_SPACE = "half_width_space_always"
         private const val KEY_THREE_STATE = "three_state_keyboard"
+        private const val KEY_SPACE_SLIDE_MODE = "space_slide_mode"
+        private const val KEY_SYMBOL_PLANE_LAYOUT = "symbol_plane_layout"
         private const val KEY_KEY_LABEL_FONT_SCALE = "key_label_font_scale"
         private const val KEY_EMOJI_SIZE_SCALE = "emoji_size_scale"
         private const val KEY_COMMA_PERIOD_KEYS = "comma_period_keys"

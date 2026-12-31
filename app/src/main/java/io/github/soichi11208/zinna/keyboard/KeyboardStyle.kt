@@ -319,3 +319,57 @@ fun withoutCommaPeriodKeys(layout: KeyboardLayout, show: Boolean): KeyboardLayou
 }
 
 private val COMMA_PERIOD_LABELS = setOf(",", ".", "、", "。")
+
+/**
+ * [layout] with a 1-0 row prepended to the qwerty planes, when [show].
+ *
+ * Done as a transform rather than in the layout JSON so the toggle needs
+ * no second pair of layout files, and a user-supplied qwerty layout gets
+ * the row too. Digits go through Input so mozc can still offer
+ * conversions for them on the kana plane. Shared by the service (the
+ * real keyboard) and the settings previews, so a preview can never
+ * promise a different keyboard from the one that opens.
+ */
+fun withQwertyNumberRow(layout: KeyboardLayout, show: Boolean): KeyboardLayout {
+    if (!show) return layout
+    if (layout.id != QWERTY_KANA && layout.id != QWERTY_ASCII) return layout
+    if (layout.rows.firstOrNull()?.keys?.firstOrNull()?.center?.label == "1") return layout
+    val digits = KeyRow(
+        keys = "1234567890".map { digit ->
+            KeySpec(
+                center = KeyOutput(
+                    label = digit.toString(),
+                    action = KeyAction.Input(digit.toString()),
+                ),
+            )
+        },
+    )
+    return layout.copy(rows = listOf(digits) + layout.rows)
+}
+
+/**
+ * [layout] as it will actually appear under the current settings: the
+ * same transform chain the service applies on every plane load, minus
+ * the symbol-area return key (previews are kana/alphabet planes, which
+ * have no origin to return to). Used by the settings layout previews
+ * for both planes, so number row, comma/period keys, language-slide
+ * switch-key removal and the three-state entrance label all show as
+ * they will on the real keyboard.
+ */
+fun previewLayoutForSettings(
+    layout: KeyboardLayout,
+    qwertyNumberRow: Boolean,
+    showCommaPeriodKeys: Boolean,
+    spaceSlideMode: SpaceSlideMode,
+    threeStateKeyboard: Boolean,
+): KeyboardLayout =
+    withThreeStateSymbolLabel(
+        withoutLanguageSwitchKeys(
+            withoutCommaPeriodKeys(
+                withQwertyNumberRow(layout, qwertyNumberRow),
+                showCommaPeriodKeys,
+            ),
+            spaceSlideMode == SpaceSlideMode.LANGUAGE,
+        ),
+        threeStateKeyboard,
+    )

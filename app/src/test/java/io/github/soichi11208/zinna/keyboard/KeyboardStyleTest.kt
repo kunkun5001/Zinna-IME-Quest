@@ -63,3 +63,48 @@ class KeyboardStyleTest {
         assertEquals(KeyboardStyle.MIXED, KeyboardStyle.of("MIXED"))
     }
 }
+
+class PreviewLayoutForSettingsTest {
+
+    private fun layout(id: String, vararg rows: List<KeySpec>) = KeyboardLayout(
+        id = id,
+        label = id,
+        inputStyle = InputStyle.TOGGLE_FLICK_HIRAGANA,
+        rows = rows.map { KeyRow(keys = it) },
+    )
+
+    private fun key(label: String, action: KeyAction = KeyAction.Input(label)) =
+        KeySpec(center = KeyOutput(label = label, action = action))
+
+    @Test
+    fun numberRowAppearsOnQwertyPreviewsOnlyWhenOn() {
+        val ascii = layout("qwerty_ascii", listOf(key("q"), key("w")))
+        val on = previewLayoutForSettings(ascii, true, true, SpaceSlideMode.CURSOR, true)
+        assertEquals("1", on.rows.first().keys.first().center.label)
+        assertEquals(2, on.rows.size)
+        val off = previewLayoutForSettings(ascii, false, true, SpaceSlideMode.CURSOR, true)
+        assertEquals(1, off.rows.size)
+        val twelve = layout("flick_ascii", listOf(key("a")))
+        val twelveOn = previewLayoutForSettings(twelve, true, true, SpaceSlideMode.CURSOR, true)
+        assertEquals(1, twelveOn.rows.size)
+    }
+
+    @Test
+    fun commaPeriodAndThreeStateLabelFollowSettings() {
+        val kana = layout(
+            "qwerty_kana",
+            listOf(key("、", KeyAction.InsertSymbol("、")), key("a")),
+        )
+        val hidden = previewLayoutForSettings(kana, false, false, SpaceSlideMode.CURSOR, true)
+        assertEquals(listOf("a"), hidden.rows.first().keys.map { it.center.label })
+
+        val twelve = layout(
+            "flick_kana",
+            listOf(key("数字", KeyAction.SwitchLayout("flick_symbol"))),
+        )
+        val off = previewLayoutForSettings(twelve, false, true, SpaceSlideMode.CURSOR, false)
+        assertEquals("記号", off.rows.first().keys.first().center.label)
+        val on = previewLayoutForSettings(twelve, false, true, SpaceSlideMode.CURSOR, true)
+        assertEquals("数字", on.rows.first().keys.first().center.label)
+    }
+}

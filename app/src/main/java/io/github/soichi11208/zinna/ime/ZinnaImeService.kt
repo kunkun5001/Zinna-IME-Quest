@@ -69,6 +69,7 @@ import io.github.soichi11208.zinna.keyboard.withoutCommaPeriodKeys
 import io.github.soichi11208.zinna.keyboard.withoutLanguageSwitchKeys
 import io.github.soichi11208.zinna.keyboard.withSymbolReturnKey
 import io.github.soichi11208.zinna.keyboard.withThreeStateSymbolLabel
+import io.github.soichi11208.zinna.keyboard.withQwertyNumberRow
 import io.github.soichi11208.zinna.keyboard.FlickDirection
 import io.github.soichi11208.zinna.keyboard.FlickGuideStyle
 import io.github.soichi11208.zinna.keyboard.FlickKeyboardView
@@ -1686,13 +1687,6 @@ class ZinnaImeService : InputMethodService() {
      * treatment, and so the plain number pad — where no key offers a flick worth previewing — is
      * left out.
      */
-    /**
-     * Prepends a 1-0 row to the qwerty planes when the setting is on.
-     *
-     * Done here rather than in the layout JSON so the toggle needs no second pair of layout
-     * files, and a user-supplied qwerty layout gets the row too. Digits go through Input so
-     * mozc can still offer conversions for them on the kana plane.
-     */
     /** Settings-driven layout transforms, applied on every plane load. */
     private fun prepareLayout(
         layout: KeyboardLayout,
@@ -1701,30 +1695,16 @@ class ZinnaImeService : InputMethodService() {
         withSymbolReturnKey(
             withThreeStateSymbolLabel(
                 withoutLanguageSwitchKeys(
-                    withoutCommaPeriodKeys(withNumberRow(layout), settings.showCommaPeriodKeys),
+                    withoutCommaPeriodKeys(
+                        withQwertyNumberRow(layout, settings.qwertyNumberRow),
+                        settings.showCommaPeriodKeys,
+                    ),
                     settings.spaceSlideMode == SpaceSlideMode.LANGUAGE,
                 ),
                 settings.threeStateKeyboard,
             ),
             symbolOrigin,
         )
-
-    private fun withNumberRow(layout: KeyboardLayout): KeyboardLayout {
-        if (!settings.qwertyNumberRow) return layout
-        if (layout.id != "qwerty_kana" && layout.id != "qwerty_ascii") return layout
-        if (layout.rows.firstOrNull()?.keys?.firstOrNull()?.center?.label == "1") return layout
-        val digits = KeyRow(
-            keys = "1234567890".map { digit ->
-                KeySpec(
-                    center = KeyOutput(
-                        label = digit.toString(),
-                        action = KeyAction.Input(digit.toString()),
-                    ),
-                )
-            },
-        )
-        return layout.copy(rows = listOf(digits) + layout.rows)
-    }
 
     private fun guideStyleFor(layout: KeyboardLayout?): FlickGuideStyle =
         if (settings.showAllDirectionsOnSymbolPlane &&

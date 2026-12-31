@@ -85,6 +85,9 @@ import io.github.soichi11208.zinna.ime.ZinnaImeService
 import io.github.soichi11208.zinna.keyboard.KeyboardLayout
 import io.github.soichi11208.zinna.keyboard.LayoutRepository
 import io.github.soichi11208.zinna.keyboard.stripBackgroundColor
+import io.github.soichi11208.zinna.keyboard.KeyAction
+import io.github.soichi11208.zinna.keyboard.previewLayoutForSettings
+import io.github.soichi11208.zinna.keyboard.spaceSlideLanguageName
 import io.github.soichi11208.zinna.mozc.MozcEngine
 import io.github.soichi11208.zinna.mozc.ProfileBackup
 import io.github.soichi11208.zinna.mozc.UserDictionary
@@ -771,6 +774,12 @@ private fun InputJapaneseCard() {
     val qwertyLayout = remember {
         repository.loadLayout(PlaneLayout.QWERTY.kanaLayoutId)
     }
+    val asciiTwelveKeyLayout = remember {
+        repository.loadLayout(PlaneLayout.TWELVE_KEY.asciiLayoutId)
+    }
+    val asciiQwertyLayout = remember {
+        repository.loadLayout(PlaneLayout.QWERTY.asciiLayoutId)
+    }
 
     var kanaPlane by remember { mutableStateOf(settings.kanaPlaneLayout) }
     var asciiPlane by remember { mutableStateOf(settings.asciiPlaneLayout) }
@@ -789,6 +798,10 @@ private fun InputJapaneseCard() {
     var placement by remember { mutableStateOf(settings.keyboardPlacement) }
     var spareMode by remember { mutableStateOf(settings.spareSpaceMode) }
     var learning by remember { mutableStateOf(settings.learningEnabled) }
+    // Settings owned by other cards, read when this card opens so the
+    // previews below show the keyboard as it will actually appear.
+    val previewNumberRow = remember { settings.qwertyNumberRow }
+    val previewCommaPeriod = remember { settings.showCommaPeriodKeys }
     var confirmClearLearning by remember { mutableStateOf(false) }
 
     val hasTwelveKeyPlane =
@@ -797,19 +810,39 @@ private fun InputJapaneseCard() {
     val showFlickSettings = hasTwelveKeyPlane && inputMode.usesFlick
     val showFlickGuide = inputMode.usesFlick
 
+    // Both planes' previews run through the same settings transforms
+    // as the real keyboard (number row, comma/period, language-slide
+    // switch keys, three-state label), so what is tapped here is what
+    // opens. Recomputed on every recomposition, so flipping the
+    // slide/three-state switches further down updates them live.
+    fun previewOf(layout: KeyboardLayout?): KeyboardLayout? = layout?.let {
+        previewLayoutForSettings(
+            layout = it,
+            qwertyNumberRow = previewNumberRow,
+            showCommaPeriodKeys = previewCommaPeriod,
+            spaceSlideMode = spaceSlide,
+            threeStateKeyboard = threeState,
+        )
+    }
+    val kanaTwelvePreview = previewOf(twelveKeyLayout)
+    val kanaQwertyPreview = previewOf(qwertyLayout)
+    val asciiTwelvePreview = previewOf(asciiTwelveKeyLayout)
+    val asciiQwertyPreview = previewOf(asciiQwertyLayout)
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("入力方式・日本語入力", style = MaterialTheme.typography.titleMedium)
 
             Text("かな面のレイアウト", style = MaterialTheme.typography.bodyLarge)
-            if (twelveKeyLayout != null && qwertyLayout != null) {
+            if (kanaTwelvePreview != null && kanaQwertyPreview != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     MiniLayout(
                         title = "12キー",
-                        layout = twelveKeyLayout,
+                        layout = kanaTwelvePreview,
+                        spaceSlideMode = spaceSlide,
                         selected = kanaPlane == PlaneLayout.TWELVE_KEY,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -819,7 +852,8 @@ private fun InputJapaneseCard() {
                     )
                     MiniLayout(
                         title = "QWERTY",
-                        layout = qwertyLayout,
+                        layout = kanaQwertyPreview,
+                        spaceSlideMode = spaceSlide,
                         selected = kanaPlane == PlaneLayout.QWERTY,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -845,18 +879,53 @@ private fun InputJapaneseCard() {
             }
 
             Text("英数面のレイアウト", style = MaterialTheme.typography.bodyLarge)
-            CompactChoiceRow(
-                options = listOf(
-                    PlaneLayout.TWELVE_KEY to "12キー",
-                    PlaneLayout.QWERTY to "QWERTY",
-                ),
-                selected = asciiPlane,
-                onSelect = { asciiPlane = it; settings.asciiPlaneLayout = it },
-            )
-            Text(
-                "キーボード上のキーで面を切り替えたときも、この選択に従います",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            if (asciiTwelvePreview != null && asciiQwertyPreview != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MiniLayout(
+                        title = "12キー",
+                        layout = asciiTwelvePreview,
+                        selected = asciiPlane == PlaneLayout.TWELVE_KEY,
+                        modifier = Modifier.weight(1f),
+                        spaceSlideMode = spaceSlide,
+                        onClick = {
+                            asciiPlane = PlaneLayout.TWELVE_KEY
+                            settings.asciiPlaneLayout = PlaneLayout.TWELVE_KEY
+                        },
+                    )
+                    MiniLayout(
+                        title = "QWERTY",
+                        layout = asciiQwertyPreview,
+                        selected = asciiPlane == PlaneLayout.QWERTY,
+                        modifier = Modifier.weight(1f),
+                        spaceSlideMode = spaceSlide,
+                        onClick = {
+                            asciiPlane = PlaneLayout.QWERTY
+                            settings.asciiPlaneLayout = PlaneLayout.QWERTY
+                        },
+                    )
+                }
+                Text(
+                    "プレビューを押すと英数面が切り替わります。枠で囲まれている方が使用中です。" +
+                        "キーボード上のキーで面を切り替えたときも、この選択に従います",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                CompactChoiceRow(
+                    options = listOf(
+                        PlaneLayout.TWELVE_KEY to "12キー",
+                        PlaneLayout.QWERTY to "QWERTY",
+                    ),
+                    selected = asciiPlane,
+                    onSelect = { asciiPlane = it; settings.asciiPlaneLayout = it },
+                )
+                Text(
+                    "キーボード上のキーで面を切り替えたときも、この選択に従います",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
 
             HorizontalDivider()
 
@@ -1182,9 +1251,11 @@ private fun SwitchRow(
 
 
 /**
- * Gboard-style layout thumbnail drawn from the plane's real layout data.
- * Tapping it selects that plane for kana; the selected one is outlined
- * and labelled 使用中. Handwriting / GODAN / 五十音 are deliberately
+ * Gboard-style layout thumbnail drawn from the plane's real layout data,
+ * already run through the current settings transforms. Tapping it
+ * selects that plane; the selected one is outlined and labelled 使用中.
+ * In language-slide mode the space key wears its language face, as on
+ * the real keyboard. Handwriting / GODAN / 五十音 are deliberately
  * absent: this keyboard does not have those planes.
  */
 @Composable
@@ -1193,6 +1264,7 @@ private fun MiniLayout(
     layout: KeyboardLayout,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    spaceSlideMode: SpaceSlideMode = SpaceSlideMode.CURSOR,
     onClick: () -> Unit,
 ) {
     Column(
@@ -1238,7 +1310,14 @@ private fun MiniLayout(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                key.faceLabel,
+                                if (spaceSlideMode == SpaceSlideMode.LANGUAGE &&
+                                    (key.center.action is KeyAction.Space ||
+                                        key.center.action is KeyAction.Convert)
+                                ) {
+                                    "< ${spaceSlideLanguageName(layout.id)} >"
+                                } else {
+                                    key.faceLabel
+                                },
                                 fontSize = 9.sp,
                                 maxLines = 1,
                                 softWrap = false,

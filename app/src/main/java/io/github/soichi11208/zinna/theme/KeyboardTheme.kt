@@ -66,7 +66,13 @@ data class KeyboardTheme(
 
     companion object {
         /**
-         * This fork's default look: black and purple, sized for a Quest panel.
+         * The plain dark preset: neutral black/grey with a blue
+         * accent, sized for a Quest panel. It used to carry this
+         * fork's black-and-purple Nebia palette; that look now
+         * lives only in custom themes saved from it. Pure black
+         * is always on for this preset (see applyPresetTheme and
+         * the IME's theme resolution), so the flat areas render
+         * true black over these greys.
          *
          * Keys are taller, further apart and more rounded than the phone defaults upstream
          * shipped, and they are filled rather than flat — with a controller ray the key face
@@ -76,16 +82,16 @@ data class KeyboardTheme(
         val Dark = KeyboardTheme(
             id = "dark",
             label = "ダーク",
-            backgroundColor = Color.parseColor("#14101D"),
-            keyColor = Color.parseColor("#2E2450"),
-            keyPressedColor = Color.parseColor("#7C5CFF"),
-            modifierKeyColor = Color.parseColor("#241C3D"),
-            labelColor = Color.parseColor("#ECE7F5"),
-            flickGuideColor = Color.parseColor("#7C5CFF"),
-            flickGuideLabelColor = Color.parseColor("#D9D0FF"),
+            backgroundColor = Color.parseColor("#121212"),
+            keyColor = Color.parseColor("#2C2C2E"),
+            keyPressedColor = Color.parseColor("#0A84FF"),
+            modifierKeyColor = Color.parseColor("#1C1C1E"),
+            labelColor = Color.parseColor("#FFFFFF"),
+            flickGuideColor = Color.parseColor("#0A84FF"),
+            flickGuideLabelColor = Color.parseColor("#D6E4FF"),
             flickGuideSelectedLabelColor = Color.parseColor("#FFFFFF"),
-            candidateBackgroundColor = Color.parseColor("#1E1830"),
-            candidateTextColor = Color.parseColor("#ECE7F5"),
+            candidateBackgroundColor = Color.parseColor("#1C1C1E"),
+            candidateTextColor = Color.parseColor("#FFFFFF"),
             keyHeightDp = 60f,
             keyGapDp = 5f,
             keyCornerRadiusDp = 18f,

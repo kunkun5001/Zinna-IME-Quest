@@ -991,7 +991,11 @@ class ZinnaImeService : InputMethodService() {
         settings.ensureCustomThemeMigrated(legacy)
         val base = settings.currentKeyboardTheme(legacy)
         val sized = base.copy(keyHeightDp = base.keyHeightDp * ImeSettings.FIXED_KEY_HEIGHT_SCALE)
-        val coloured = if (settings.pureBlack) sized.asPureBlack() else sized
+        // The dark preset is pure black always, even if the
+        // toggle was flipped off while it was active.
+        val pureBlack = settings.pureBlack ||
+            settings.activeThemeId == ImeSettings.PRESET_DARK_ID
+        val coloured = if (pureBlack) sized.asPureBlack() else sized
         return coloured.withKeyOpacity(settings.keyOpacity)
     }
 

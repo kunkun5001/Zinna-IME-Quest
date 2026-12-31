@@ -804,7 +804,8 @@ class ImeSettings(context: Context) {
             .putFloat(KEY_KEY_OPACITY, DEFAULT_KEY_OPACITY)
             .putFloat(KEY_CANDIDATE_STRIP_OPACITY, DEFAULT_CANDIDATE_STRIP_OPACITY)
             .putFloat(KEY_BACKGROUND_OPACITY, DEFAULT_BACKGROUND_OPACITY)
-            .putBoolean(KEY_PURE_BLACK, false)
+            // The dark preset is pure black by definition.
+            .putBoolean(KEY_PURE_BLACK, normalized == PRESET_DARK_ID)
             .apply()
         File(backgroundDir, BACKGROUND_FILE).delete()
         bumpRevision()
@@ -825,7 +826,7 @@ class ImeSettings(context: Context) {
             keyOpacity = DEFAULT_KEY_OPACITY,
             candidateStripOpacity = DEFAULT_CANDIDATE_STRIP_OPACITY,
             backgroundOpacity = DEFAULT_BACKGROUND_OPACITY,
-            pureBlack = false,
+            pureBlack = presetId != PRESET_LIGHT_ID,
             createdAtMs = now,
         )
         customThemeStore.save(created)

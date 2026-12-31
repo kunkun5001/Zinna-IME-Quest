@@ -1130,10 +1130,7 @@ class ZinnaImeService : InputMethodService() {
             "ime window panel reshow: hide-and-reshow attempt " +
                 "displayWidth=$displayWidthPx",
         )
-        if (!requestHideSelf(0)) {
-            Log.i(TAG, "ime window panel reshow: requestHideSelf refused")
-            return
-        }
+        requestHideSelf(0)
         panelReshowHandler.removeCallbacks(panelReshowRunnable)
         panelReshowHandler.postDelayed(panelReshowRunnable, PANEL_RESHOW_DELAY_MS)
     }

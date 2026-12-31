@@ -340,32 +340,51 @@ fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
 const val SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX = 1000
 
 /**
- * Fixed width requested only for a shrunken display: twice the
- * measured 850px Oculus panel. The normal offered width is not
- * directly known, but the keyboard's own height budget (key
- * height 56dp x 1.65 scale, four rows plus the 75% strip, about
- * 439dp) and the roughly 2:1 panel aspect put the normal panel
- * well above 1000px, and an oversized request is expected to be
- * clamped by the OS to its normal panel rather than honoured
- * literally. This is an experiment to force renegotiation.
+ * Explicit IME window width to request when shown: the display's
+ * full width in pixels, or MATCH_PARENT (-1) when that is
+ * unknown. In the normal case this equals what MATCH_PARENT
+ * already produced, so placement fractions and the height cap
+ * are unaffected.
+ *
+ * A fixed oversized width (1700px) for the shrunken case was
+ * tried and reverted: the panel surface stayed 850px wide and
+ * the content was simply clipped on the right.
  */
-const val SHRUNKEN_PANEL_REQUEST_WIDTH_PX = 1700
+fun explicitImeWindowWidthPx(displayWidthPx: Int): Int =
+    if (displayWidthPx > 0) displayWidthPx else -1
+
+/** Whether the offered display counts as shrunken (see above). */
+fun isShrunkenDisplay(displayWidthPx: Int): Boolean =
+    displayWidthPx in 1 until SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX
 
 /**
- * Explicit IME window width to request when shown: the display's
- * full width in pixels in the normal case (what MATCH_PARENT
- * already produced, so placement fractions and the height cap
- * are unaffected), [SHRUNKEN_PANEL_REQUEST_WIDTH_PX] when the
- * display itself is shrunken below
- * [SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX], or MATCH_PARENT (-1)
- * when the display width is unknown.
+ * Minimum gap between hide-and-reshow attempts for a shrunken
+ * panel. The reshow itself re-triggers the shown callbacks, so
+ * without a cooldown a still-shrunken panel would loop forever;
+ * with one, a failed attempt leaves the small keyboard usable
+ * and a later manual reopen can try again.
  */
-fun explicitImeWindowWidthPx(displayWidthPx: Int): Int = when {
-    displayWidthPx <= 0 -> -1
-    displayWidthPx < SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX ->
-        SHRUNKEN_PANEL_REQUEST_WIDTH_PX
-    else -> displayWidthPx
-}
+const val PANEL_RESHOW_COOLDOWN_MS = 15_000L
+
+/**
+ * Whether to try hiding and re-showing the IME once so Horizon
+ * OS renegotiates the panel: only for a shrunken display, only
+ * outside an active composition / voice session / open overlay
+ * (hiding runs the finish-view path, which would drop those),
+ * and at most once per [PANEL_RESHOW_COOLDOWN_MS].
+ * [lastAttemptMs] is 0 when no attempt has been made yet.
+ */
+fun shouldAttemptPanelReshow(
+    displayWidthPx: Int,
+    nowMs: Long,
+    lastAttemptMs: Long,
+    isComposing: Boolean,
+    voiceListening: Boolean,
+    overlayOpen: Boolean,
+): Boolean =
+    isShrunkenDisplay(displayWidthPx) &&
+        !isComposing && !voiceListening && !overlayOpen &&
+        (lastAttemptMs == 0L || nowMs - lastAttemptMs >= PANEL_RESHOW_COOLDOWN_MS)
 
 /**
  * Body height under both the total-height cap and the height the

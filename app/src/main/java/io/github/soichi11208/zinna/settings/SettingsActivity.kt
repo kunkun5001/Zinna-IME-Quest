@@ -245,7 +245,7 @@ private fun PreviewBar() {
  */
 private enum class SettingsCategory(val title: String, val subtitle: String) {
     INPUT("入力方式・日本語入力", "配列プレビュー、トグル／フリック、スペースキー、学習、配置"),
-    COMMON("共通", "入力音、振動、長押し、候補バー、入力欄表示"),
+    COMMON("共通", "入力音、長押し、候補バー、入力欄表示"),
     QWERTY("QWERTY", "数字行、長押し記号、自動大文字化"),
     VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
     APPEARANCE("外観", "カスタムテーマ、背景画像、キー不透明度"),
@@ -1268,7 +1268,6 @@ private fun CommonCard() {
     var repeatInterval by remember { mutableStateOf(settings.repeatIntervalMs.toFloat()) }
     var keySound by remember { mutableStateOf(settings.keySoundEnabled) }
     var keySoundVolume by remember { mutableStateOf(settings.keySoundVolume) }
-    var hapticStrength by remember { mutableStateOf(settings.hapticStrength.toFloat()) }
     var inputPreview by remember { mutableStateOf(settings.showInputPreview) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -1341,22 +1340,10 @@ private fun CommonCard() {
                     valueRange = 0f..1f,
                 )
             }
-
-            Text(
-                "振動の強さ  ${hapticStrength.toInt()}%",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "0にするとキー振動が止まります",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = hapticStrength,
-                onValueChange = { hapticStrength = it },
-                onValueChangeFinished = { settings.hapticStrength = hapticStrength.toInt() },
-                valueRange = 0f..100f,
-                steps = 19,
-            )
+            // No vibration-strength slider: the Quest has no body
+            // vibrator for it to drive, so the setting was inert.
+            // The stored value and the internal haptic calls stay,
+            // harmless, in case a future device can feel them.
         }
     }
 }

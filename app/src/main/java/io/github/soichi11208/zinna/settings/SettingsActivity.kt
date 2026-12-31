@@ -262,7 +262,7 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
     COMMON("共通", "入力音、長押し、候補バー、入力欄表示"),
     QWERTY("QWERTY", "数字行、長押し記号、自動大文字化"),
     VOICE("音声入力", "認識サービス、マイク許可、語尾の？対策"),
-    APPEARANCE("外観", "カスタムテーマ、背景画像、キー不透明度"),
+    APPEARANCE("外観", "テーマ、アニメーション、文字サイズ"),
     CLIPBOARD("クリップボード", "貼り付けポップアップ、スクリーンショット"),
     DICTIONARY("辞書・学習", "ユーザー辞書、テキストショートカット"),
     BACKUP("バックアップ", "プロフィールの書き出し／読み込み"),
@@ -1847,138 +1847,12 @@ private fun AppearanceCard(editActiveTheme: Boolean = false) {
 
             HorizontalDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("ピュアブラック", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "有機EL向け。背景を完全な黒にして画素を消灯させます",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = pureBlack,
-                    onCheckedChange = {
-                        pureBlack = it
-                        settings.pureBlack = it
-                    },
-                )
-            }
-
-            HorizontalDivider()
-
-            Text("キーボードの背景画像", style = MaterialTheme.typography.bodyLarge)
-            if (hasImage && cropBitmap == null) {
-                currentBitmap?.let { bitmap ->
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "現在の背景画像",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(BACKGROUND_CROP_ASPECT)
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { pickImage.launch(arrayOf("image/*")) },
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (hasImage) "変更" else "選択") }
-                if (hasImage) {
-                    OutlinedButton(
-                        onClick = {
-                            val bytes = runCatching {
-                                settings.backgroundImage?.readBytes()
-                            }.getOrNull()
-                            if (bytes == null) {
-                                cropError = "現在の画像を読み込めませんでした"
-                            } else {
-                                startCrop(bytes, keepOriginal = false)
-                            }
-                        },
-                        enabled = cropBitmap == null,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("トリミング") }
-                }
-                OutlinedButton(
-                    onClick = {
-                        settings.clearBackgroundImage()
-                        hasImage = false
-                        imageVersion++
-                    },
-                    enabled = hasImage && cropBitmap == null,
-                    modifier = Modifier.weight(1f),
-                ) { Text("解除") }
-            }
-            cropError?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-
-            cropBitmap?.let { bitmap ->
-                // Keyed on the bitmap so zoom/position reset for each new
-                // image instead of carrying over from the previous one.
-                key(bitmap) {
-                    BackgroundCropEditor(
-                        bitmap = bitmap,
-                        onConfirm = { bytes -> finishCrop(bytes) },
-                        onUseOriginal = cropOriginalBytes?.let { original ->
-                            { finishCrop(original) }
-                        },
-                        onCancel = {
-                            cropBitmap = null
-                            cropOriginalBytes = null
-                        },
-                    )
-                }
-            }
-
-            if (hasImage) {
-                Text(
-                    "画像の濃さ  ${(opacity * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Slider(
-                    value = opacity,
-                    onValueChange = { opacity = it },
-                    onValueChangeFinished = { settings.backgroundOpacity = opacity },
-                    valueRange = 0f..1f,
-                )
-            }
-
-            Text(
-                "キー不透明度  ${(keyOpacity * 100).toInt()}%",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "下げると背景画像がキー越しに透けます",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = keyOpacity,
-                onValueChange = { keyOpacity = it },
-                onValueChangeFinished = { settings.keyOpacity = keyOpacity },
-                valueRange = ImeSettings.MIN_KEY_OPACITY..ImeSettings.MAX_KEY_OPACITY,
-            )
-
-            Text(
-                "候補バーの不透明度  ${(stripOpacity * 100).toInt()}%",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "候補・音声バーの背景だけをキーと別に変えます",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = stripOpacity,
-                onValueChange = { stripOpacity = it },
-                onValueChangeFinished = { settings.candidateStripOpacity = stripOpacity },
-                valueRange = ImeSettings.MIN_CANDIDATE_STRIP_OPACITY..
-                    ImeSettings.MAX_CANDIDATE_STRIP_OPACITY,
-            )
+            // Pure black, the wallpaper and the opacities live in
+            // the theme record and are edited only inside the theme
+            // editor above; the controls that used to duplicate them
+            // here were removed so there is one place to change them.
+            // What stays below is not theme-managed: animation and
+            // the label/emoji sizes.
 
             SwitchRow(
                 title = "キーアニメーション",

@@ -330,19 +330,42 @@ fun totalHeightCapPx(keyHeightPx: Float, stripHeightScale: Float): Int =
     (keyHeightPx * (stripHeightScale + BASE_KEY_ROWS)).toInt()
 
 /**
- * Explicit IME window width to request when shown: the display's
- * full width in pixels, or MATCH_PARENT (-1) when that is unknown.
- *
- * After switching from the Oculus keyboard, Horizon OS offered
- * this IME an 850x425 window and MATCH_PARENT simply accepted
- * that shrunken panel. Requesting the display width as an
- * explicit pixel value is the experiment for whether the panel
- * renegotiates; in the normal case it equals what MATCH_PARENT
- * already produced, so placement fractions and the height cap
- * are unaffected.
+ * Display width below which the offered panel counts as shrunken.
+ * Measured after switching from the Oculus keyboard: display
+ * itself reported 850x425 at density 1.25 (680dp wide), while
+ * switching from Gboard is unaffected — Horizon OS shrinks the
+ * whole configuration to the previous IME's panel, so neither
+ * MATCH_PARENT nor requesting the display width renegotiates.
  */
-fun explicitImeWindowWidthPx(displayWidthPx: Int): Int =
-    if (displayWidthPx > 0) displayWidthPx else -1
+const val SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX = 1000
+
+/**
+ * Fixed width requested only for a shrunken display: twice the
+ * measured 850px Oculus panel. The normal offered width is not
+ * directly known, but the keyboard's own height budget (key
+ * height 56dp x 1.65 scale, four rows plus the 75% strip, about
+ * 439dp) and the roughly 2:1 panel aspect put the normal panel
+ * well above 1000px, and an oversized request is expected to be
+ * clamped by the OS to its normal panel rather than honoured
+ * literally. This is an experiment to force renegotiation.
+ */
+const val SHRUNKEN_PANEL_REQUEST_WIDTH_PX = 1700
+
+/**
+ * Explicit IME window width to request when shown: the display's
+ * full width in pixels in the normal case (what MATCH_PARENT
+ * already produced, so placement fractions and the height cap
+ * are unaffected), [SHRUNKEN_PANEL_REQUEST_WIDTH_PX] when the
+ * display itself is shrunken below
+ * [SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX], or MATCH_PARENT (-1)
+ * when the display width is unknown.
+ */
+fun explicitImeWindowWidthPx(displayWidthPx: Int): Int = when {
+    displayWidthPx <= 0 -> -1
+    displayWidthPx < SHRUNKEN_DISPLAY_WIDTH_THRESHOLD_PX ->
+        SHRUNKEN_PANEL_REQUEST_WIDTH_PX
+    else -> displayWidthPx
+}
 
 /**
  * Body height under both the total-height cap and the height the

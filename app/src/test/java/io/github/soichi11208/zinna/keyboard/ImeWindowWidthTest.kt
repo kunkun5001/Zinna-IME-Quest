@@ -7,10 +7,16 @@ class ImeWindowWidthTest {
 
     @Test
     fun explicitWidthIsDisplayWidth() {
-        // The shrunken offer after an Oculus-keyboard switch was
-        // 850px wide; the request must be the display's full width,
-        // not that offer.
         assertEquals(1280, explicitImeWindowWidthPx(1280))
+        assertEquals(1000, explicitImeWindowWidthPx(1000))
+    }
+
+    @Test
+    fun shrunkenDisplayRequestsFixedWidth() {
+        // Measured after an Oculus-keyboard switch: display itself
+        // reported 850x425, so the request must overshoot it.
+        assertEquals(1700, explicitImeWindowWidthPx(850))
+        assertEquals(1700, explicitImeWindowWidthPx(999))
     }
 
     @Test

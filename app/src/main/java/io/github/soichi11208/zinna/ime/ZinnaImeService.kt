@@ -1048,16 +1048,18 @@ class ZinnaImeService : InputMethodService() {
     /**
      * Switching from the Oculus keyboard can leave this keyboard
      * displayed shrunken, as if Horizon OS kept the previous IME's
-     * panel size (Gboard shows the same after such a switch, so it
-     * is the panel, not this layout). Measured on device: the
-     * offered window itself was 850x425, and re-stating
-     * MATCH_PARENT/WRAP_CONTENT did not change it. So the width is
-     * now requested as an explicit pixel value — the display's
-     * full width, which is what MATCH_PARENT produces in the
-     * normal case, so placement and the height cap are untouched —
-     * to test whether the panel renegotiates on an explicit size.
-     * Height stays WRAP_CONTENT. The size log (now including the
-     * display metrics) is the diagnostic for whether it worked.
+     * panel size (switching from Gboard is unaffected, so it is
+     * the Oculus panel, not this layout). Measured on device: the
+     * offered window was 850x425 and the display itself reported
+     * 850x425 at density 1.25, so neither MATCH_PARENT nor
+     * requesting the display width renegotiated anything — the
+     * whole configuration is shrunk. The width is therefore
+     * requested as an explicit pixel value: the display's full
+     * width in the normal case (what MATCH_PARENT produces, so
+     * placement and the height cap are untouched), and a fixed
+     * larger width only when the display is shrunken, to test
+     * whether an oversized request forces renegotiation. Height
+     * stays WRAP_CONTENT. The size log is the diagnostic.
      */
     private fun reassertWindowSize(where: String) {
         setExtractViewShown(false)
